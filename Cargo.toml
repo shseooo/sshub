@@ -47,3 +47,6 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+# 의존성 DWARF가 target/debug 용량의 대부분이다(수십 GB). 우리 크레이트의
+# 디버그 정보는 유지되고, 의존성 프레임도 심볼명은 백트레이스에 남는다.
+debug = false
