@@ -139,21 +139,6 @@ impl AgentLinkServer {
         self.change(|hub| ((), hub.resume(a, b)));
     }
 
-    /// 메시지마다 사용자에게 확인받을지 정한다.
-    pub fn set_confirm(&self, a: &str, b: &str, confirm: bool) {
-        self.change(|hub| ((), hub.set_confirm(a, b, confirm)));
-    }
-
-    /// 확인을 기다리는 메시지를 전달한다.
-    pub fn approve(&self, id: u64) {
-        self.change(|hub| ((), hub.approve(id)));
-    }
-
-    /// 확인을 기다리는 메시지를 버리고 보낸 쪽에 알린다.
-    pub fn reject(&self, id: u64) {
-        self.change(|hub| ((), hub.reject(id)));
-    }
-
     /// 접속한 에이전트의 이름. 아직 없으면 `None`.
     pub fn agent_name(&self, session: &str) -> Option<String> {
         self.shared.lock().hub.agent_name(session).map(str::to_string)

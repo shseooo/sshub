@@ -116,12 +116,10 @@ fn send(client: Client, to: String, reply_to: Option<u64>) -> Result<ExitCode, S
     }
     let body = String::from_utf8(bytes).map_err(|_| "본문이 UTF-8이 아닙니다.".to_string())?;
 
-    let Reply::Sent { id, held, confirm } = client.call(Op::Send { to: to.clone(), reply_to, body })? else {
+    let Reply::Sent { id, held } = client.call(Op::Send { to: to.clone(), reply_to, body })? else {
         return Err(unexpected());
     };
-    if confirm {
-        println!("#{id} 확인 대기 중: 사용자가 sshub에서 승인해야 전달됩니다. 기다리지 말고 할 일을 마치세요.");
-    } else if held {
+    if held {
         println!("#{id} 대기 중: 자동 전달 한도에 닿았습니다. 사용자가 sshub에서 재개해야 전달됩니다.");
     } else {
         println!("#{id} 보냄. 답은 나중에 새 메시지로 옵니다. 기다리지 말고 할 일을 마치세요.");

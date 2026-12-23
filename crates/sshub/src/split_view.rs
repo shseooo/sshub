@@ -18,10 +18,11 @@ use gpui::{
 };
 use sshub_splits::{DropSide, PaneNode, SessionId, SplitDirection, SplitId, TabId, TerminalLeaf};
 
+use crate::assets::SvgIcon;
 use crate::terminal_view::TerminalView;
 use crate::theme::{with_alpha, Theme};
 use crate::ui::tooltip::TextTooltip;
-use crate::ui::TextInput;
+use crate::ui::{icon_button, TextInput};
 
 /// 자식 pane의 최소 비율 — 이 아래로는 드래그해도 줄지 않는다.
 pub const MIN_PANE_PERCENT: f32 = 5.0;
@@ -95,8 +96,20 @@ pub struct AgentBadge {
     pub text: SharedString,
     /// 상태 점의 색.
     pub color: gpui::Hsla,
-    /// 사용자가 할 일이 있다 (메시지 확인).
-    pub attention: bool,
+    /// 에이전트가 떠 있다. 끝났으면 이름만 남고 새로 시작할 수 있다.
+    pub running: bool,
+    /// 맺은 연결 수.
+    pub links: usize,
+    /// 사용자가 이어 줘야 하는 연결이 있다.
+    pub held: bool,
+}
+
+/// pane 헤더에서 시작할 수 있는 에이전트.
+pub struct AgentLauncher {
+    /// `SessionAgent::id`
+    pub id: &'static str,
+    pub icon: SvgIcon,
+    pub tooltip: SharedString,
 }
 
 /// 트리 렌더링에 필요한 주변 정보 묶음.
@@ -111,6 +124,8 @@ pub struct PaneTreeCtx<'a> {
     pub theme: &'a Theme,
     /// 에이전트가 있는 pane의 배지 (에이전트 연계).
     pub agents: HashMap<SessionId, AgentBadge>,
+    pub launchers: Vec<AgentLauncher>,
+    pub link_tooltip: SharedString,
     /// 이 탭의 leaf 수 — 헤더 표시 여부의 유일한 근거([`pane_header_visible`]).
     pub leaf_count: usize,
     /// 드래그가 올라와 있는 pane과 그때의 삽입 방향 (드롭 미리보기).
@@ -134,6 +149,10 @@ pub type DragOverCallback = Box<dyn Fn(SessionId, Option<DropSide>, &mut Window,
 /// 우클릭 — 포인터의 **창 좌표**를 그대로 넘긴다(컨텍스트 메뉴가 거기 뜬다).
 pub type PaneMenuCallback = Box<dyn Fn(SessionId, Point<Pixels>, &mut Window, &mut App)>;
 
+/// 헤더의 에이전트 아이콘 클릭 — 에이전트 id와 포인터의 창 좌표.
+pub type AgentStartCallback =
+    Box<dyn Fn(SessionId, &'static str, Point<Pixels>, &mut Window, &mut App)>;
+
 pub struct PaneHandlers {
     pub focus: PaneCallback,
     /// 헤더 더블클릭 — 인라인 라벨 변경 시작.
@@ -142,6 +161,9 @@ pub struct PaneHandlers {
     pub context_menu: PaneMenuCallback,
     /// 에이전트 배지 클릭 — 메시지 기록 열기.
     pub agent_log: PaneCallback,
+    pub agent_start: AgentStartCallback,
+    /// 연결 아이콘 클릭 — 연결 팝업 열기.
+    pub agent_links: PaneMenuCallback,
     pub divider_down: DividerCallback,
     pub drop_pane: PaneDropCallback,
     pub drop_tab: TabDropCallback,
@@ -214,6 +236,14 @@ pub fn drop_side(bounds: Bounds<Pixels>, at: Point<Pixels>) -> DropSide {
 /// (원본 Electron `showHeader = leaves(tab.root).length > 1`과 동일 규칙).
 pub fn pane_header_visible(leaf_count: usize) -> bool {
     leaf_count > 1
+}
+
+/// 헤더에 에이전트 시작 아이콘을 보일지.
+///
+/// 에이전트가 떠 있는데 시작 명령을 보내면 셸이 아니라 그 에이전트의 입력창에
+/// 들어간다. 원격 pane에는 로컬 세션이 없다.
+pub fn can_start_agent(leaf: &TerminalLeaf, badge: Option<&AgentBadge>) -> bool {
+    leaf.server_id.is_none() && !badge.is_some_and(|badge| badge.running)
 }
 
 /// 드롭 미리보기가 덮을 사각형 — `side` 쪽 **절반**이다.
@@ -585,16 +615,55 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
             .flex_row()
             .items_center()
             .gap_1()
-            .flex_shrink_0()
+            // 좁은 pane에서는 아이콘 대신 이름이 줄어야 한다.
+            .min_w(px(0.))
+            .debug_selector(|| format!("agent-badge-{}", session_id.as_str()))
             .text_xs()
-            .text_color(if badge.attention { theme.warning } else { theme.text_muted })
+            .text_color(theme.text_muted)
             .cursor_pointer()
             .hover(|s| s.text_color(theme.text))
-            .child(div().size(px(6.0)).rounded_full().bg(badge.color))
-            .child(badge.text.clone())
+            .child(div().flex_none().size(px(6.0)).rounded_full().bg(badge.color))
+            .child(div().min_w(px(0.)).truncate().child(badge.text.clone()))
             // 헤더는 드래그 손잡이다. 여기서 멈추지 않으면 누를 때 끌기가 시작된다.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| (handlers.agent_log)(id.clone(), window, cx))
+    });
+
+    let link = ctx.agents.get(&session_id).map(|badge| {
+        let (handlers, id) = (ctx.handlers.clone(), session_id.clone());
+        let color = match (badge.held, badge.links) {
+            (true, _) => theme.warning,
+            (false, 0) => theme.text_muted,
+            (false, _) => theme.accent,
+        };
+        icon_button(
+            element_id("agent-links", session_id.as_str()),
+            SvgIcon::Link,
+            color,
+            ctx.link_tooltip.clone(),
+            theme,
+        )
+        .debug_selector(|| format!("agent-links-{}", session_id.as_str()))
+        .children((badge.links > 0).then(|| badge.links.to_string()))
+        .on_click(move |event, window, cx| {
+            (handlers.agent_links)(id.clone(), event.position(), window, cx)
+        })
+    });
+
+    let launchable = can_start_agent(leaf, ctx.agents.get(&session_id));
+    let launchers = ctx.launchers.iter().filter(|_| launchable).map(|launcher| {
+        let (handlers, id, agent) = (ctx.handlers.clone(), session_id.clone(), launcher.id);
+        icon_button(
+            element_id(agent, session_id.as_str()),
+            launcher.icon,
+            theme.text_muted,
+            launcher.tooltip.clone(),
+            theme,
+        )
+        .debug_selector(|| format!("agent-start-{agent}-{}", session_id.as_str()))
+        .on_click(move |event, window, cx| {
+            (handlers.agent_start)(id.clone(), agent, event.position(), window, cx)
+        })
     });
 
     let tooltip_label = label.clone();
@@ -615,7 +684,9 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
         .border_color(if focused { theme.accent } else { theme.border_subtle })
         .cursor(CursorStyle::OpenHand)
         .child(title)
+        .children(launchers)
         .children(badge)
+        .children(link)
         .child(div().flex_shrink_0().text_xs().text_color(theme.text_disabled).child("⠿"))
         .on_mouse_down(
             MouseButton::Left,
@@ -821,6 +892,27 @@ mod tests {
         assert!(!pane_header_visible(1), "단일 pane — 터미널이 전체를 쓴다");
         assert!(pane_header_visible(2));
         assert!(pane_header_visible(9));
+    }
+
+    #[test]
+    fn an_agent_can_only_be_started_in_an_empty_local_pane() {
+        let leaf = |server_id| TerminalLeaf {
+            session_id: SessionId::new("a"),
+            server_id,
+            label: String::new(),
+            cwd_from_session: None,
+        };
+        let badge = |running| AgentBadge {
+            text: "".into(),
+            color: gpui::black(),
+            running,
+            links: 0,
+            held: false,
+        };
+        assert!(can_start_agent(&leaf(None), None));
+        assert!(!can_start_agent(&leaf(None), Some(&badge(true))));
+        assert!(can_start_agent(&leaf(None), Some(&badge(false))), "끝난 뒤에는 다시 띄운다");
+        assert!(!can_start_agent(&leaf(Some(1)), None), "원격 pane");
     }
 
     #[test]

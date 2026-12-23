@@ -18,7 +18,7 @@ pub use button::{Button, ButtonVariant};
 pub use checkbox::Checkbox;
 pub use context_menu::{ContextMenu, ContextMenuItem};
 pub use form::FormField;
-pub use icon::{icon, Icon};
+pub use icon::{icon, icon_button, Icon};
 pub use list::ListItem;
 pub use modal::{ConfirmDialog, ModalOverlay};
 pub use select::{Select, SelectEvent, SelectOption};

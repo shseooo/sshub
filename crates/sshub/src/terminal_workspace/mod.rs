@@ -109,6 +109,11 @@ pub struct TerminalWorkspace {
     /// 열려 있는 에이전트 메시지 기록과 그 dismiss 구독.
     agent_log: Option<Entity<agents::AgentLog>>,
     agent_log_sub: Option<Subscription>,
+    /// 에이전트 연결 팝업.
+    agent_links: Option<Entity<agents::AgentLinks>>,
+    agent_links_sub: Option<Subscription>,
+    /// 설치된 에이전트의 (id, 이름) — pane 헤더의 시작 아이콘.
+    installed_agents: Vec<(&'static str, &'static str)>,
     divider: Option<DividerGrab>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -194,6 +199,12 @@ impl TerminalWorkspace {
             menu_sub: None,
             agent_log: None,
             agent_log_sub: None,
+            agent_links: None,
+            agent_links_sub: None,
+            // 렌더마다 디스크를 보지 않게 창을 열 때 한 번만 확인한다.
+            installed_agents: sshub_core::agent_sessions::Env::from_process()
+                .map(|env| sshub_core::agent_sessions::installed(&env))
+                .unwrap_or_default(),
             divider: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![state_sub, agents_sub],
@@ -912,6 +923,8 @@ impl TerminalWorkspace {
         let drop_pane_this = cx.entity().downgrade();
         let drop_tab_this = cx.entity().downgrade();
         let agent_log_this = cx.entity().downgrade();
+        let agent_start_this = cx.entity().downgrade();
+        let agent_links_this = cx.entity().downgrade();
         let drag_over_this = cx.entity().downgrade();
         let labels: HashMap<SessionId, SharedString> = self
             .tabs
@@ -942,6 +955,22 @@ impl TerminalWorkspace {
             }),
             agent_log: Box::new(move |_session, window, cx| {
                 agent_log_this.update(cx, |this, cx| this.open_agent_log(window, cx)).ok();
+            }),
+            agent_start: Box::new(move |session, agent, at, window, cx| {
+                agent_start_this
+                    .update(cx, |this, cx| {
+                        this.focus_pane(session.clone(), window, cx);
+                        this.open_agent_sessions_menu(session, Some(agent), at, window, cx)
+                    })
+                    .ok();
+            }),
+            agent_links: Box::new(move |session, at, window, cx| {
+                agent_links_this
+                    .update(cx, |this, cx| {
+                        this.focus_pane(session.clone(), window, cx);
+                        this.open_agent_links(session, at, window, cx)
+                    })
+                    .ok();
             }),
             divider_down: Box::new(move |grab, _window, cx| {
                 divider_this
@@ -1138,6 +1167,8 @@ impl Render for TerminalWorkspace {
                         handlers: pane_handlers,
                         theme: &theme,
                         agents: agents::badges(&self.registry, self.lang, &theme, cx),
+                        launchers: agents::launchers(&self.installed_agents, self.lang),
+                        link_tooltip: agents::link_title(self.lang).into(),
                         leaf_count: leaves(&tab.root).len(),
                         drag_over,
                         renaming: self.pane_rename.as_ref().map(|(id, input)| (id, input)),
@@ -1202,6 +1233,9 @@ impl Render for TerminalWorkspace {
         // 여기서는 트리에 매달아 두기만 하면 된다(순서는 z-order와 무관).
         if let Some(menu) = self.menu.clone() {
             root = root.child(menu);
+        }
+        if let Some(links) = self.agent_links.clone() {
+            root = root.child(links);
         }
         if let Some(log) = self.agent_log.clone() {
             root = root.child(ModalOverlay::new(log).on_backdrop_click(cx.listener(

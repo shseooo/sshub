@@ -147,11 +147,17 @@ pub struct AgentGroup {
     pub sessions: Vec<AgentSession>,
 }
 
-/// 설치된 에이전트 전부의 `cwd` 세션 목록. 설치 안 된 에이전트는 빠진다.
-pub fn list_all(env: &Env, cwd: &Path, per_agent: usize) -> Vec<AgentGroup> {
+/// 설치된 에이전트의 (id, 표시 이름). 세션 파일은 읽지 않는다.
+pub fn installed(env: &Env) -> Vec<(&'static str, &'static str)> {
+    registry().iter().filter(|a| a.is_available(env)).map(|a| (a.id(), a.display_name())).collect()
+}
+
+/// 설치된 에이전트의 `cwd` 세션 목록. 설치 안 된 에이전트는 빠진다. `only`를
+/// 주면 그 에이전트만 읽는다.
+pub fn list_all(env: &Env, cwd: &Path, per_agent: usize, only: Option<&str>) -> Vec<AgentGroup> {
     registry()
         .iter()
-        .filter(|a| a.is_available(env))
+        .filter(|a| only.is_none_or(|id| a.id() == id) && a.is_available(env))
         .map(|a| AgentGroup {
             agent: a.id(),
             display_name: a.display_name(),

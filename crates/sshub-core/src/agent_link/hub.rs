@@ -76,17 +76,6 @@ struct Message {
     from: Option<Sender>,
     reply_to: Option<u64>,
     body: String,
-    approval: Approval,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Approval {
-    /// 예산 안에서 자동으로 나간다.
-    Auto,
-    /// 사용자의 확인을 기다린다.
-    Pending,
-    /// 사용자가 승인했다. 직접 본 것이므로 예산을 쓰지 않고 멈춤에도 걸리지 않는다.
-    Approved,
 }
 
 struct Sender {
@@ -120,8 +109,6 @@ struct Link {
     used: u32,
     /// 사용자가 멈췄다. 한도를 다 쓴 것과 별개라 무제한이어도 멈출 수 있다.
     paused: bool,
-    /// 메시지마다 사용자에게 확인받는다.
-    confirm: bool,
     /// 메시지를 보내고 아직 답을 받지 못한 쪽들.
     awaiting: HashSet<String>,
 }
@@ -140,14 +127,10 @@ impl Link {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordState {
-    /// 사용자의 확인을 기다린다.
-    Pending,
     Queued,
     Delivered,
     /// 연결 해제나 pane 종료로 전달되지 못하고 버려졌다.
     Dropped,
-    /// 사용자가 거절했다.
-    Rejected,
 }
 
 /// 사용자에게 보여 줄 메시지 기록.
@@ -171,8 +154,6 @@ pub struct LinkView {
     pub budget: Option<u32>,
     /// 멈췄거나 한도를 다 써서 사용자가 재개해야 하는가.
     pub held: bool,
-    /// 메시지마다 사용자에게 확인받는가.
-    pub confirm: bool,
 }
 
 /// 화면에 보여 줄 에이전트 pane 하나.
@@ -181,10 +162,8 @@ pub struct PaneView {
     pub session: String,
     pub name: String,
     pub status: PeerStatus,
-    /// 전달을 기다리는 메시지 수 (`pending`은 빼고).
+    /// 전달을 기다리는 메시지 수.
     pub queued: usize,
-    /// 이 pane으로 가려고 사용자의 확인을 기다리는 메시지 수.
-    pub pending: usize,
     pub links: Vec<LinkView>,
 }
 
@@ -221,6 +200,12 @@ fn link_key(a: &str, b: &str) -> (String, String) {
     } else {
         (b.to_string(), a.to_string())
     }
+}
+
+/// `pi-9`가 `pi-10`보다 앞에 오게 하는 정렬 기준.
+fn name_order(name: &str) -> (&str, u32) {
+    let (kind, number) = name.rsplit_once('-').unwrap_or((name, ""));
+    (kind, number.parse().unwrap_or(0))
 }
 
 /// 길이가 같은 한, 어디서 틀렸는지가 걸린 시간에 드러나지 않는 비교.
@@ -367,7 +352,6 @@ impl Hub {
             return Err(LinkError::NotLinked { to: sanitize_body(to), peers });
         };
 
-        let confirm = self.links.get(&link_key(session, &target)).is_some_and(|l| l.confirm);
         let pane = self.panes.get_mut(&target).expect("연결된 pane은 등록돼 있다");
         // 전달 중인 것도 되돌아올 수 있으므로 함께 센다.
         if pane.queue.len() + usize::from(pane.lease.is_some()) >= MAX_QUEUE {
@@ -380,12 +364,9 @@ impl Hub {
             from: Some(Sender { session: session.to_string(), name: name.clone() }),
             reply_to,
             body: body.clone(),
-            approval: if confirm { Approval::Pending } else { Approval::Auto },
         });
         if self.history.len() >= MAX_HISTORY {
-            // 확인을 기다리는 기록이 사라지면 승인할 방법도 사라진다.
-            let oldest = self.history.iter().position(|r| r.state != RecordState::Pending);
-            oldest.map(|i| self.history.remove(i));
+            self.history.pop_front();
         }
         self.history.push_back(Record {
             id,
@@ -394,17 +375,17 @@ impl Hub {
             to: to.to_string(),
             reply_to,
             body,
-            state: if confirm { RecordState::Pending } else { RecordState::Queued },
+            state: RecordState::Queued,
         });
 
         let link = self.links.get_mut(&link_key(session, &target)).expect("위에서 확인한 연결");
         link.awaiting.remove(&target);
         link.awaiting.insert(session.to_string());
-        let held = !confirm && link.held(self.limit);
+        let held = link.held(self.limit);
 
         let mut effects = Vec::new();
         self.dispatch(&target, &mut effects);
-        Ok((Reply::Sent { id, held, confirm }, effects))
+        Ok((Reply::Sent { id, held }, effects))
     }
 
     /// 전달 확인. `Ok`가 돌아가면 메시지는 받는 쪽 책임이 된다.
@@ -436,7 +417,7 @@ impl Hub {
                 })
             })
             .collect();
-        peers.sort_by(|a, b| a.name.cmp(&b.name));
+        peers.sort_by(|a, b| name_order(&a.name).cmp(&name_order(&b.name)));
         Reply::Peers { me: self.agent_name(session).map(str::to_string), peers }
     }
 
@@ -472,7 +453,6 @@ impl Hub {
             .or_insert_with(|| Link {
                 used: 0,
                 paused: false,
-                confirm: false,
                 awaiting: HashSet::new(),
             });
         Ok(())
@@ -524,7 +504,7 @@ impl Hub {
     /// 두 pane 사이의 전달을 멈춘다. `resume`으로 푼다.
     pub fn pause(&mut self, a: &str, b: &str) {
         for (to, from) in [(a, b), (b, a)] {
-            self.cancel_auto_lease(to, from);
+            self.cancel_lease_from(to, from);
         }
         if let Some(link) = self.links.get_mut(&link_key(a, b)) {
             link.paused = true;
@@ -543,96 +523,20 @@ impl Hub {
         effects
     }
 
-    /// 메시지마다 확인받을지 정한다. 아직 전달되지 않은 메시지에도 적용된다.
-    pub fn set_confirm(&mut self, a: &str, b: &str, confirm: bool) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let Some(link) = self.links.get_mut(&link_key(a, b)) else { return effects };
-        link.confirm = confirm;
-        let (old, new, state) = if confirm {
-            (Approval::Auto, Approval::Pending, RecordState::Pending)
-        } else {
-            (Approval::Pending, Approval::Auto, RecordState::Queued)
-        };
-        for (to, from) in [(a, b), (b, a)] {
-            if confirm {
-                self.cancel_auto_lease(to, from);
-            }
-            let mut changed = Vec::new();
-            if let Some(pane) = self.panes.get_mut(to) {
-                for message in &mut pane.queue {
-                    let from_peer = message.from.as_ref().is_some_and(|s| s.session == from);
-                    if from_peer && message.approval == old {
-                        message.approval = new;
-                        changed.push(message.id);
-                    }
-                }
-            }
-            for id in changed {
-                self.mark(id, state);
-            }
-            self.dispatch(to, &mut effects);
-        }
-        effects
-    }
-
-    /// 확인을 기다리는 메시지를 전달한다. 이미 처리됐거나 버려졌으면 아무 일도 없다.
-    pub fn approve(&mut self, id: u64) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let Some((session, index)) = self.find_pending(id) else { return effects };
-        if let Some(pane) = self.panes.get_mut(&session) {
-            pane.queue[index].approval = Approval::Approved;
-        }
-        self.mark(id, RecordState::Queued);
-        self.dispatch(&session, &mut effects);
-        effects
-    }
-
-    /// 확인을 기다리는 메시지를 버린다. 보낸 쪽이 오지 않을 답을 기다리지 않게
-    /// 알린다.
-    pub fn reject(&mut self, id: u64) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let Some((session, index)) = self.find_pending(id) else { return effects };
-        let message = self.panes.get_mut(&session).and_then(|pane| pane.queue.remove(index));
-        self.mark(id, RecordState::Rejected);
-        if let Some(sender) = message.and_then(|m| m.from) {
-            let body = format!(
-                "사용자가 메시지 #{id}의 전달을 거절했습니다. 같은 내용을 다시 보내지 말고 사용자의 지시를 따르세요."
-            );
-            self.notify(&sender.session, body, &mut effects);
-        }
-        effects
-    }
-
-    fn find_pending(&self, id: u64) -> Option<(String, usize)> {
-        self.panes.iter().find_map(|(session, pane)| {
-            let index = pane
-                .queue
-                .iter()
-                .position(|m| m.id == id && m.approval == Approval::Pending)?;
-            Some((session.clone(), index))
-        })
-    }
-
     /// sshub 자신의 알림을 보낸다. 에이전트가 없는 pane이면 버린다.
     fn notify(&mut self, session: &str, body: String, effects: &mut Vec<Effect>) {
         self.last_id += 1;
         let id = self.last_id;
         if let Some(pane) = self.panes.get_mut(session).filter(|pane| pane.agent.is_some()) {
-            pane.queue.push_back(Message {
-                id,
-                from: None,
-                reply_to: None,
-                body,
-                approval: Approval::Auto,
-            });
+            pane.queue.push_back(Message { id, from: None, reply_to: None, body });
         }
         self.dispatch(session, effects);
     }
 
-    /// `from`이 보내 자동으로 나가던 메시지를 되돌린다.
-    fn cancel_auto_lease(&mut self, to: &str, from: &str) {
+    /// `from`이 보내 전달 중이던 메시지를 되돌린다.
+    fn cancel_lease_from(&mut self, to: &str, from: &str) {
         let leased = self.panes.get(to).and_then(|pane| pane.lease.as_ref()).is_some_and(|m| {
-            m.approval == Approval::Auto && m.from.as_ref().is_some_and(|s| s.session == from)
+            m.from.as_ref().is_some_and(|s| s.session == from)
         });
         if leased {
             self.cancel_lease(to);
@@ -659,25 +563,21 @@ impl Hub {
                             name: self.agent_name(&peer)?.to_string(),
                             budget: link.remaining(self.limit),
                             held: link.held(self.limit),
-                            confirm: link.confirm,
                             session: peer,
                         })
                     })
                     .collect();
-                links.sort_by(|a, b| a.name.cmp(&b.name));
-                let pending =
-                    pane.queue.iter().filter(|m| m.approval == Approval::Pending).count();
+                links.sort_by(|a, b| name_order(&a.name).cmp(&name_order(&b.name)));
                 Some(PaneView {
                     session: session.clone(),
                     name: pane.agent.as_ref()?.name.clone(),
                     status: self.status(session)?,
-                    queued: pane.queue.len() - pending + usize::from(pane.lease.is_some()),
-                    pending,
+                    queued: pane.queue.len() + usize::from(pane.lease.is_some()),
                     links,
                 })
             })
             .collect();
-        views.sort_by(|a, b| a.name.cmp(&b.name));
+        views.sort_by(|a, b| name_order(&a.name).cmp(&name_order(&b.name)));
         views
     }
 
@@ -749,7 +649,7 @@ impl Hub {
     fn cancel_lease(&mut self, session: &str) {
         let Some(pane) = self.panes.get_mut(session) else { return };
         let Some(message) = pane.lease.take() else { return };
-        if let Some(sender) = message.from.as_ref().filter(|_| message.approval == Approval::Auto) {
+        if let Some(sender) = &message.from {
             if let Some(link) = self.links.get_mut(&link_key(session, &sender.session)) {
                 link.used = link.used.saturating_sub(1);
             }
@@ -768,18 +668,11 @@ impl Hub {
         if pane.activity != Activity::Idle || pane.lease.is_some() {
             return;
         }
-        // 예산이 바닥났거나 확인을 기다리는 메시지가 다른 메시지까지 막지 않게
-        // 건너뛴다.
+        // 예산이 바닥난 연결의 메시지가 다른 메시지까지 막지 않게 건너뛴다.
         let (links, limit) = (&self.links, self.limit);
         let next = pane.queue.iter().position(|m| match &m.from {
             None => true,
-            Some(s) => match m.approval {
-                Approval::Auto => {
-                    links.get(&link_key(session, &s.session)).is_some_and(|l| !l.held(limit))
-                }
-                Approval::Pending => false,
-                Approval::Approved => true,
-            },
+            Some(s) => links.get(&link_key(session, &s.session)).is_some_and(|l| !l.held(limit)),
         });
         let Some(message) = next.and_then(|i| pane.queue.remove(i)) else { return };
 
@@ -787,10 +680,8 @@ impl Hub {
             Some(sender) => {
                 // 예산은 확인이 아니라 내보낼 때 뺀다. 양쪽으로 동시에 나가면
                 // 한도를 넘기 때문이다.
-                if message.approval == Approval::Auto {
-                    if let Some(link) = self.links.get_mut(&link_key(session, &sender.session)) {
-                        link.used = link.used.saturating_add(1);
-                    }
+                if let Some(link) = self.links.get_mut(&link_key(session, &sender.session)) {
+                    link.used = link.used.saturating_add(1);
                 }
                 let text =
                     frame_message(reader, message.id, &sender.name, message.reply_to, &message.body);
@@ -1192,80 +1083,16 @@ mod tests {
         assert_eq!((first.from.as_str(), first.to.as_str()), ("claude-1", "pi-1"));
     }
 
-    fn states(hub: &Hub) -> Vec<RecordState> {
-        hub.history().iter().map(|r| r.state).collect()
-    }
-
     #[test]
-    fn a_confirmed_link_delivers_only_what_the_user_approves() {
-        let mut hub = pair();
-        assert!(hub.set_confirm(A, B, true).is_empty());
-        let (reply, effects) = hub.send(A, "pi-1", None, "1").unwrap();
-        let Reply::Sent { id: first, held: false, confirm: true } = reply else {
-            panic!("{reply:?}")
-        };
-        assert!(effects.is_empty());
-        let (second, _, _) = send(&mut hub, A, "pi-1", "2");
-        // 유휴 보고·재개·재접속으로는 나가지 않는다.
-        assert!(hub.set_activity(B, Activity::Idle).is_empty());
-        assert!(hub.resume(A, B).is_empty());
-        assert!(hub.listen(B, 3, AgentKind::Pi, false).iter().all(|e| e.reply == Reply::Released));
-        assert!(hub.set_activity(B, Activity::Idle).is_empty());
-        let view = &hub.views()[1];
-        assert_eq!((view.pending, view.queued), (2, 0));
-
-        // 고른 것만 나가고, 바쁘면 승인한 뒤에도 기다린다.
-        assert_eq!(delivered(&hub.approve(second)), [(3, "2")]);
-        assert!(hub.approve(second).is_empty(), "두 번 눌러도 한 번이다");
-        hub.ack(B, 3, second).unwrap();
-        assert!(hub.approve(first).is_empty());
-        assert_eq!(states(&hub), [RecordState::Queued, RecordState::Delivered]);
-        assert_eq!(delivered(&hub.set_activity(B, Activity::Idle)), [(3, "1")]);
-        assert_eq!(hub.views()[0].links[0].budget, Some(LINK_BUDGET), "승인한 것은 예산을 쓰지 않는다");
-        hub.connection_closed(3);
-        assert_eq!(hub.views()[0].links[0].budget, Some(LINK_BUDGET), "되돌아와도 늘지 않는다");
-    }
-
-    #[test]
-    fn a_rejected_message_is_gone_and_its_sender_is_told() {
-        let mut hub = pair();
-        hub.set_confirm(A, B, true);
-        let (id, _, _) = send(&mut hub, A, "pi-1", "위험한 부탁");
-        let effects = hub.reject(id);
-        assert_eq!(effects.len(), 1);
-        let (conn, notice) = delivered(&effects)[0];
-        assert!(conn == 1 && notice.contains(&format!("#{id}")));
-        assert_eq!(states(&hub), [RecordState::Rejected]);
-        assert!(hub.approve(id).is_empty() && hub.reject(id).is_empty());
-        assert!(hub.set_confirm(A, B, false).is_empty());
-    }
-
-    #[test]
-    fn switching_modes_applies_to_messages_not_yet_delivered() {
-        let mut hub = pair();
-        let (id, _, _) = send(&mut hub, A, "pi-1", "1");
-        hub.set_confirm(A, B, true);
-        assert_eq!(hub.ack(B, 2, id), Err(LinkError::NothingToAck), "나가던 것도 확인받는다");
-        assert_eq!(states(&hub), [RecordState::Pending]);
-        assert_eq!(hub.views()[0].links[0].budget, Some(LINK_BUDGET));
-        assert_eq!(delivered(&hub.set_confirm(A, B, false)), [(2, "1")]);
-        assert_eq!(states(&hub), [RecordState::Queued]);
-        assert_eq!(hub.views()[0].links[0].budget, Some(LINK_BUDGET - 1));
-    }
-
-    #[test]
-    fn a_pending_message_never_falls_out_of_the_history() {
-        let mut hub = pair();
-        hub.set_confirm(A, B, true);
-        let (id, _, _) = send(&mut hub, A, "pi-1", "먼저 온 것");
-        for _ in 0..MAX_HISTORY + 5 {
-            let (reply, _, _) = send(&mut hub, B, "claude-1", "x");
-            hub.approve(reply);
-            hub.ack(A, 1, reply).unwrap();
-            hub.listen(A, 1, AgentKind::Claude, true);
+    fn agents_are_listed_in_number_order() {
+        let mut hub = Hub::default();
+        for n in 0..11u64 {
+            let session = format!("s{n}");
+            hub.register(&session, format!("t{n}"));
+            hub.listen(&session, n, AgentKind::Pi, false);
         }
-        assert_eq!(hub.history().len(), MAX_HISTORY);
-        assert_eq!(hub.history()[0].id, id);
+        let names: Vec<_> = hub.views().into_iter().map(|v| v.name).collect();
+        assert_eq!(names, (1..=11).map(|n| format!("pi-{n}")).collect::<Vec<_>>());
     }
 
     #[test]

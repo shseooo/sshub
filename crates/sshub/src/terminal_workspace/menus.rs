@@ -51,7 +51,10 @@ impl TerminalWorkspace {
                 this.menu = None;
                 // 항목 동작이 확인 모달을 띄웠다면 포커스를 되찾아 오면 안 된다
                 // — 방금 연 모달에서 포커스를 빼앗는 꼴이 된다.
-                if this.confirm.is_none() && this.agent_log.is_none() {
+                if this.confirm.is_none()
+                    && this.agent_log.is_none()
+                    && this.agent_links.is_none()
+                {
                     this.focus_active_pane(window, cx);
                 }
                 cx.notify();
@@ -145,7 +148,7 @@ impl TerminalWorkspace {
                 let session = session.clone();
                 ContextMenuItem::entry(tr(lang, TrKey::TermAgentSessions), move |window, cx| {
                     this.update(cx, |this, cx| {
-                        this.open_agent_sessions_menu(session.clone(), at, window, cx)
+                        this.open_agent_sessions_menu(session.clone(), None, at, window, cx)
                     })
                     .ok();
                 })
@@ -156,7 +159,7 @@ impl TerminalWorkspace {
                 let session = session.clone();
                 ContextMenuItem::entry(tr(lang, TrKey::TermAgentLink), move |window, cx| {
                     this.update(cx, |this, cx| {
-                        this.open_agent_link_menu(session.clone(), at, window, cx)
+                        this.open_agent_links(session.clone(), at, window, cx)
                     })
                     .ok();
                 })
@@ -269,10 +272,11 @@ const AGENT_SESSIONS_PER_AGENT: usize = 8;
 impl TerminalWorkspace {
     /// pane 메뉴의 "코딩 에이전트 세션…" — 그 pane의 **현재 디렉터리**에서 열었던
     /// 세션을 백그라운드에서 읽어 2단 메뉴로 띄운다. 세션 파일은 수 MB라 메인
-    /// 스레드에서 읽지 않는다.
+    /// 스레드에서 읽지 않는다. `only`를 주면 그 에이전트만 보인다(헤더 아이콘).
     pub fn open_agent_sessions_menu(
         &mut self,
         session: SessionId,
+        only: Option<&'static str>,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -289,7 +293,7 @@ impl TerminalWorkspace {
         cx.spawn_in(window, async move |this, cx| {
             let groups = cx
                 .background_spawn(async move {
-                    agent_sessions::list_all(&env, &cwd, AGENT_SESSIONS_PER_AGENT)
+                    agent_sessions::list_all(&env, &cwd, AGENT_SESSIONS_PER_AGENT, only)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -339,6 +343,14 @@ impl TerminalWorkspace {
             }
             // 에이전트 이름은 헤더 — 고를 수 없는 항목으로 둔다.
             items.push(ContextMenuItem::entry(group.display_name, |_, _| {}).disabled(true));
+            let command = launch(group.agent, group.new_session_command, cx);
+            let (target, pane) = (this.clone(), session.clone());
+            items.push(ContextMenuItem::entry(
+                tr(lang, TrKey::TermAgentNewSession),
+                move |_window, cx| {
+                    Self::run_in_pane(&target, &pane, &command, cx);
+                },
+            ));
             // 목록을 못 읽는 에이전트에 "세션 없음"이라고 하면 거짓말이 된다.
             if group.lists_sessions && group.sessions.is_empty() {
                 items.push(
@@ -360,14 +372,6 @@ impl TerminalWorkspace {
                     .hint(Some(SharedString::from(agent_sessions::format_updated(s.updated_at)))),
                 );
             }
-            let command = launch(group.agent, group.new_session_command, cx);
-            let (this, session) = (this.clone(), session.clone());
-            items.push(ContextMenuItem::entry(
-                tr(lang, TrKey::TermAgentNewSession),
-                move |_window, cx| {
-                    Self::run_in_pane(&this, &session, &command, cx);
-                },
-            ));
         }
         self.open_menu(at, items, window, cx);
     }

@@ -53,7 +53,7 @@ fn title_line_takes_the_first_non_empty_line_and_truncates() {
 #[test]
 fn nothing_is_listed_when_no_agent_is_installed() {
     let home = tempfile::tempdir().unwrap();
-    let groups = list_all(&env_in(home.path()), Path::new("/work/x"), 5);
+    let groups = list_all(&env_in(home.path()), Path::new("/work/x"), 5, None);
     assert!(groups.is_empty());
 }
 
@@ -282,7 +282,7 @@ fn pi_session_dir_can_be_overridden() {
 fn opencode_only_starts_new_sessions() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
-    let groups = list_all(&env_in(home.path()), Path::new(CWD), 5);
+    let groups = list_all(&env_in(home.path()), Path::new(CWD), 5, None);
     assert_eq!(groups.len(), 1);
     assert_eq!((groups[0].agent, groups[0].new_session_command.as_str()), ("opencode", "opencode"));
     assert!(!groups[0].lists_sessions && groups[0].sessions.is_empty());
@@ -294,7 +294,7 @@ fn list_all_groups_only_installed_agents_in_registry_order() {
     // pi만 설치된 홈.
     let dir = pi_dir(home.path());
     write(&dir.join("s.jsonl"), &[&pi_header("s1", CWD), &pi_user("hi")]);
-    let groups = list_all(&env_in(home.path()), Path::new(CWD), 5);
+    let groups = list_all(&env_in(home.path()), Path::new(CWD), 5, None);
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].agent, "pi");
     assert_eq!(groups[0].new_session_command, "pi");
@@ -302,7 +302,7 @@ fn list_all_groups_only_installed_agents_in_registry_order() {
 
     // 둘 다 설치됐지만 이 cwd의 세션은 없는 경우 — 그룹은 있고 목록은 빈다.
     fs::create_dir_all(home.path().join(".claude")).unwrap();
-    let groups = list_all(&env_in(home.path()), Path::new("/no/such/dir"), 5);
+    let groups = list_all(&env_in(home.path()), Path::new("/no/such/dir"), 5, None);
     let names: Vec<&str> = groups.iter().map(|g| g.agent).collect();
     assert_eq!(names, ["claude", "pi"]);
     assert!(groups.iter().all(|g| g.sessions.is_empty()));

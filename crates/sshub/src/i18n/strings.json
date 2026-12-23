@@ -1094,30 +1094,15 @@
     "ko": "연결할 다른 에이전트 없음",
     "ja": "連携できる他のエージェントなし"
   },
-  "term.agentLinkConnect": {
-    "en": "Link with {name}",
-    "ko": "{name} 연결",
-    "ja": "{name} と連携"
-  },
   "term.agentLinkDisconnect": {
-    "en": "Unlink {name}",
-    "ko": "{name} 연결 해제",
-    "ja": "{name} との連携を解除"
-  },
-  "term.agentLinkPause": {
-    "en": "Pause {name}",
-    "ko": "{name} 일시 정지",
-    "ja": "{name} を一時停止"
-  },
-  "term.agentLinkResume": {
-    "en": "Resume {name}",
-    "ko": "{name} 계속",
-    "ja": "{name} を再開"
+    "en": "Unlink",
+    "ko": "연결 해제",
+    "ja": "連携を解除"
   },
   "term.agentLinkLog": {
-    "en": "Messages…",
-    "ko": "오간 메시지…",
-    "ja": "メッセージ…"
+    "en": "Messages",
+    "ko": "오간 메시지",
+    "ja": "メッセージ"
   },
   "term.agentLinkConfirm": {
     "en": "{a} and {b} will be able to message each other and ask each other to do work. Each agent acts with its own permissions, so a restricted agent can ask a less restricted one to act for it.",
@@ -1225,9 +1210,9 @@
     "ja": "エージェント連携"
   },
   "settings.agentLinkDesc": {
-    "en": "Lets coding agents in different local panes message each other. Only pairs you link can talk. Applies to panes opened after turning it on, and to agents started from “Coding agent sessions…”.",
-    "ko": "로컬 pane의 코딩 에이전트끼리 메시지를 주고받게 합니다. 직접 연결한 쌍만 대화할 수 있습니다. 켠 뒤에 연 pane에서 “코딩 에이전트 세션…”으로 띄운 에이전트에 적용됩니다.",
-    "ja": "ローカルペインのコーディングエージェント同士でメッセージをやり取りできます。連携させた組だけが会話できます。オンにした後に開いたペインで「コーディングエージェントのセッション…」から起動したエージェントに適用されます。"
+    "en": "Lets coding agents in different local panes message each other. Only pairs you link can talk. Applies to panes opened after turning it on, and to agents started from the icons in the pane title or the right-click menu.",
+    "ko": "로컬 pane의 코딩 에이전트끼리 메시지를 주고받게 합니다. 직접 연결한 쌍만 대화할 수 있습니다. 켠 뒤에 연 pane에서 pane 타이틀의 아이콘이나 우클릭 메뉴로 띄운 에이전트에 적용됩니다.",
+    "ja": "ローカルペインのコーディングエージェント同士でメッセージをやり取りできます。連携させた組だけが会話できます。オンにした後に開いたペインで、ペインのタイトルのアイコンか右クリックメニューから起動したエージェントに適用されます。"
   },
   "settings.agentLinkLimit": {
     "en": "Automatic deliveries",
@@ -1254,54 +1239,19 @@
     "ko": "에이전트 연계를 시작하지 못했습니다: {error}",
     "ja": "エージェント連携を開始できませんでした: {error}"
   },
-  "term.agentPending": {
-    "en": "{n} to review",
-    "ko": "확인 필요 {n}",
-    "ja": "要確認 {n}"
+  "term.agentLinksLinked": {
+    "en": "Linked",
+    "ko": "연결됨",
+    "ja": "連携中"
   },
-  "term.agentLinkAsk": {
-    "en": "Ask me before each message with {name}",
-    "ko": "{name} 메시지 매번 확인",
-    "ja": "{name} とのメッセージを毎回確認"
+  "term.agentLinksOthers": {
+    "en": "Not linked",
+    "ko": "연결 안 됨",
+    "ja": "未連携"
   },
-  "term.agentLinkAuto": {
-    "en": "Deliver automatically with {name}",
-    "ko": "{name} 메시지 자동 전달",
-    "ja": "{name} とのメッセージを自動配信"
-  },
-  "agentLog.confirm": {
-    "en": "Asks before each message — only approved ones are delivered",
-    "ko": "매번 확인 — 승인한 메시지만 전달합니다",
-    "ja": "毎回確認 — 承認したメッセージのみ配信します"
-  },
-  "agentLog.ask": {
-    "en": "Ask every time",
-    "ko": "매번 확인",
-    "ja": "毎回確認"
-  },
-  "agentLog.auto": {
-    "en": "Deliver automatically",
-    "ko": "자동 전달",
-    "ja": "自動配信"
-  },
-  "agentLog.pending": {
-    "en": "needs your review",
-    "ko": "확인 필요",
-    "ja": "要確認"
-  },
-  "agentLog.rejected": {
-    "en": "rejected",
-    "ko": "거절함",
-    "ja": "拒否"
-  },
-  "agentLog.approve": {
-    "en": "Deliver",
-    "ko": "전달",
-    "ja": "配信"
-  },
-  "agentLog.reject": {
-    "en": "Reject",
-    "ko": "거절",
-    "ja": "拒否する"
+  "term.agentStart": {
+    "en": "{name}: start or resume a session",
+    "ko": "{name} 세션 시작·이어 열기",
+    "ja": "{name} のセッションを開始・再開"
   }
 }

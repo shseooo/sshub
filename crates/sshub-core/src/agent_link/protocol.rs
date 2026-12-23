@@ -141,9 +141,6 @@ pub enum Reply {
         id: u64,
         /// 연결의 자동 전달 예산이 바닥나 사용자가 재개할 때까지 멈춰 있다.
         held: bool,
-        /// "매번 확인" 연결이라 사용자가 승인해야 전달된다.
-        #[serde(default)]
-        confirm: bool,
     },
     Peers {
         me: Option<String>,

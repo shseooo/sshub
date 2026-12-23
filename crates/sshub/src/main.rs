@@ -34,7 +34,7 @@ fn main() {
         }
     };
 
-    let app = Application::new();
+    let app = Application::new().with_assets(sshub::assets::Assets);
 
     // macOS Dock 재활성화. `on_reopen`은 `Application`에만 있고 `run`이 self를
     // 소비하므로 반드시 run 이전에 등록해야 한다.

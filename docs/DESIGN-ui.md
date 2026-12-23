@@ -208,8 +208,9 @@ docs.rs만 보고 추정했던 것과 다른 지점 위주.
 - `gpui::rgba(hex: u32)`는 **0xRRGGBBAA**(알파가 하위 바이트). `impl From<Rgba> for Hsla`가
   있으므로 반투명 루트 bg는 `Hsla::from(rgba((rgb << 8) | alpha))`로 굽는다.
 - `svg()`의 path는 `AssetSource`(`Application::with_assets`)를 통해 해석된다.
-  위젯 킷이 앱 부트스트랩에 의존하지 않도록 v1 아이콘은 **유니코드 글리프**
-  (`ui::icon::Icon::glyph()`). assets.rs가 생기면 `Icon::path()`로 승격.
+  기본 아이콘은 **유니코드 글리프**(`ui::icon::Icon::glyph()`)이고, 글리프로 표현할
+  수 없는 것(에이전트·연결)만 `assets.rs`의 `SvgIcon`과 `ui::icon_button`을 쓴다.
+  `svg()`의 색은 부모에게서 물려받지 않으므로 직접 준다.
 
 ### 보안 결정
 

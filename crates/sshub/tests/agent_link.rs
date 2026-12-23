@@ -6,16 +6,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use gpui::{point, px, Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use sshub::session_registry::{registry, SessionRegistry};
 use sshub::terminal_workspace::TerminalWorkspace;
 use sshub_core::agent_link::PeerStatus;
 use sshub_splits::{SessionId, SplitDirection};
 
-struct Agent {
-    stream: BufReader<UnixStream>,
-    token: String,
-}
+/// 끊으면 에이전트가 떠난 것이 되므로 테스트가 끝날 때까지 쥐고 있는다.
+struct Agent(#[allow(dead_code)] BufReader<UnixStream>);
 
 struct Fixture {
     window: WindowHandle<TerminalWorkspace>,
@@ -53,7 +51,10 @@ fn setup(cx: &mut TestAppContext) -> (Fixture, VisualTestContext) {
 
 impl Fixture {
     fn attach(&self, pane: usize, kind: &str, cx: &mut VisualTestContext) -> Agent {
-        let session = self.panes[pane].clone();
+        self.attach_session(self.panes[pane].clone(), kind, cx)
+    }
+
+    fn attach_session(&self, session: SessionId, kind: &str, cx: &mut VisualTestContext) -> Agent {
         let (token, socket) = self.registry.update(cx, |reg, _| {
             let server = reg.agent_broker().unwrap().server();
             (server.register(session.as_str()), server.socket_path().to_path_buf())
@@ -66,7 +67,12 @@ impl Fixture {
         // 변경 신호는 응답보다 조금 늦게 다른 스레드에서 온다.
         std::thread::sleep(Duration::from_millis(50));
         cx.run_until_parked();
-        Agent { stream, token }
+        Agent(stream)
+    }
+
+    /// `pane` 헤더에 있는 요소의 선택자.
+    fn header(&self, pane: usize, prefix: &str) -> &'static str {
+        format!("{prefix}-{}", self.panes[pane].as_str()).leak()
     }
 
     fn log_open(&self, cx: &mut VisualTestContext) -> bool {
@@ -77,17 +83,11 @@ impl Fixture {
 #[gpui::test]
 fn clicking_the_badge_opens_the_message_log_and_escape_closes_it(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
-    let bounds = fixture.window.update(&mut vcx, |ws, _, _| ws.pane_bounds()[0].1).unwrap();
-    // 헤더 오른쪽 끝의 손잡이(⠿) 바로 왼쪽.
-    let badge = point(bounds.right() - px(50.), bounds.top() + px(12.));
-
-    vcx.simulate_click(badge, Modifiers::none());
-    vcx.run_until_parked();
-    assert!(!fixture.log_open(&mut vcx), "에이전트가 없으면 배지도 없다");
+    let badge = fixture.header(0, "agent-badge");
+    assert!(vcx.debug_bounds(badge).is_none(), "에이전트가 없으면 배지도 없다");
 
     let _agent = fixture.attach(0, "claude", &mut vcx);
-    vcx.simulate_click(badge, Modifiers::none());
-    vcx.run_until_parked();
+    click(badge, &mut vcx);
     assert!(fixture.log_open(&mut vcx), "소켓에서 온 변화로 배지가 나타나야 한다");
 
     vcx.simulate_keystrokes("escape");
@@ -99,85 +99,99 @@ fn clicking_the_badge_opens_the_message_log_and_escape_closes_it(cx: &mut TestAp
     assert_eq!(status, PeerStatus::Idle);
 }
 
+fn click(selector: &'static str, vcx: &mut VisualTestContext) {
+    let bounds = vcx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}가 보여야 한다"));
+    vcx.simulate_click(bounds.center(), Modifiers::none());
+    vcx.run_until_parked();
+}
+
 #[gpui::test]
-fn linking_goes_through_the_menu_and_needs_confirmation(cx: &mut TestAppContext) {
+fn the_popup_links_pauses_and_unlinks_without_closing(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
     let _agents = [fixture.attach(0, "claude", &mut vcx), fixture.attach(1, "pi", &mut vcx)];
+    // 연결마다 멈췄는지.
     let links = |vcx: &mut VisualTestContext| {
         fixture.registry.update(vcx, |reg, _| {
-            reg.agent_broker().unwrap().server().views()[0].links.len()
+            let views = reg.agent_broker().unwrap().server().views();
+            views[0].links.iter().map(|link| link.held).collect::<Vec<_>>()
         })
     };
-    for (answer, expected) in [("escape", 0), ("enter", 1)] {
-        let session = fixture.panes[0].clone();
-        fixture
-            .window
-            .update(&mut vcx, |ws, window, cx| {
-                ws.open_agent_link_menu(session, point(px(20.), px(60.)), window, cx)
-            })
-            .unwrap();
-        vcx.run_until_parked();
-        // 첫 줄은 자기 이름(비활성)이라 첫 선택지는 "pi-1 연결"이다.
-        vcx.simulate_keystrokes("down enter");
-        vcx.run_until_parked();
-        assert_eq!(links(&mut vcx), 0, "고르기만 해서는 연결되지 않는다");
-        vcx.simulate_keystrokes(answer);
-        vcx.run_until_parked();
-        assert_eq!(links(&mut vcx), expected, "{answer}");
+    let open = |vcx: &mut VisualTestContext| {
+        fixture.window.update(vcx, |ws, _, _| ws.agent_links_open()).unwrap()
+    };
+    click(fixture.header(0, "agent-links"), &mut vcx);
+    click("agent-connect-pi-1", &mut vcx);
+    assert!(links(&mut vcx).is_empty(), "고르기만 해서는 연결되지 않는다");
+    click("agent-link-confirm", &mut vcx);
+    assert_eq!(links(&mut vcx), [false]);
+    click("agent-hold-pi-1", &mut vcx);
+    assert_eq!(links(&mut vcx), [true]);
+    click("agent-hold-pi-1", &mut vcx);
+    assert_eq!(links(&mut vcx), [false]);
+    click("agent-unlink-pi-1", &mut vcx);
+    assert!(links(&mut vcx).is_empty());
+    // `debug_bounds`는 사라진 요소도 기억하므로 눌러서 확인한다.
+    click("agent-connect-pi-1", &mut vcx);
+    click("agent-link-confirm", &mut vcx);
+    assert_eq!(links(&mut vcx), [false], "다시 연결할 수 있다");
+    assert!(open(&mut vcx));
+
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!open(&mut vcx));
+
+    click(fixture.header(0, "agent-links"), &mut vcx);
+    click("agent-links-log", &mut vcx);
+    assert!(fixture.log_open(&mut vcx) && !open(&mut vcx));
+}
+
+#[gpui::test]
+fn the_popup_stays_on_screen_with_many_agents(cx: &mut TestAppContext) {
+    let (fixture, mut vcx) = setup(cx);
+    vcx.simulate_resize(size(px(760.), px(600.)));
+    let mut agents = vec![fixture.attach(0, "claude", &mut vcx)];
+    for n in 0..15 {
+        agents.push(fixture.attach_session(SessionId::new(format!("other-{n}")), "pi", &mut vcx));
+    }
+    let me = fixture.panes[0].clone();
+    fixture.registry.update(&mut vcx, |reg, _| {
+        let server = reg.agent_broker().unwrap().server();
+        for n in 3..8 {
+            server.link(me.as_str(), &format!("other-{n}")).unwrap();
+        }
+    });
+    click(fixture.header(0, "agent-links"), &mut vcx);
+    let popup = vcx.debug_bounds("agent-links-popup").unwrap();
+    assert!(popup.top() >= px(0.) && popup.bottom() <= px(600.), "{popup:?}");
+    assert!(popup.left() >= px(0.) && popup.right() <= px(760.), "{popup:?}");
+    let first = vcx.debug_bounds("agent-hold-pi-4").unwrap();
+    let second = vcx.debug_bounds("agent-hold-pi-5").unwrap();
+    assert!(second.top() > first.bottom(), "상자가 눌려 겹치면 안 된다");
+    for button in [first, vcx.debug_bounds("agent-unlink-pi-4").unwrap()] {
+        assert!(button.right() < popup.right() && button.left() > popup.left(), "{button:?}");
     }
 }
 
 #[gpui::test]
-fn a_held_message_is_delivered_or_rejected_from_the_log(cx: &mut TestAppContext) {
+fn every_installed_agent_has_a_start_icon_inside_the_header(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
-    let mut claude = fixture.attach(0, "claude", &mut vcx);
-    let mut pi = fixture.attach(1, "pi", &mut vcx);
-    let (a, b) = (fixture.panes[0].clone(), fixture.panes[1].clone());
-    let socket = fixture.registry.update(&mut vcx, |reg, _| {
-        let server = reg.agent_broker().unwrap().server();
-        server.link(a.as_str(), b.as_str()).unwrap();
-        server.socket_path().to_path_buf()
-    });
-
-    // 메뉴: 이름(비활성) → 일시 정지 → 매번 확인
     fixture
         .window
-        .update(&mut vcx, |ws, window, cx| {
-            ws.open_agent_link_menu(a.clone(), point(px(20.), px(60.)), window, cx)
+        .update(&mut vcx, |ws, _, cx| {
+            ws.set_installed_agents(vec![
+                ("claude", "Claude Code"),
+                ("pi", "pi"),
+                ("opencode", "opencode"),
+            ]);
+            cx.notify();
         })
         .unwrap();
     vcx.run_until_parked();
-    vcx.simulate_keystrokes("down down enter");
-    vcx.run_until_parked();
-
-    let send = |body: &str| {
-        let mut stream = BufReader::new(UnixStream::connect(&socket).unwrap());
-        let token = &claude.token;
-        let request =
-            format!(r#"{{"v":1,"op":"send","token":"{token}","to":"pi-1","body":"{body}"}}"#);
-        writeln!(stream.get_mut(), "{request}").unwrap();
-        let mut reply = String::new();
-        stream.read_line(&mut reply).unwrap();
-        assert!(reply.contains(r#""confirm":true"#), "{reply}");
-    };
-    send("거절할 말");
-    send("전달할 말");
-
-    fixture.window.update(&mut vcx, |ws, window, cx| ws.open_agent_log(window, cx)).unwrap();
-    for selector in ["agent-approve-2", "agent-reject-1"] {
-        vcx.run_until_parked();
-        let button = vcx.debug_bounds(selector).expect("확인 버튼이 보여야 한다");
-        vcx.simulate_click(button.center(), Modifiers::none());
+    let pane = fixture.window.update(&mut vcx, |ws, _, _| ws.pane_bounds()[0].1).unwrap();
+    for icon in ["agent-start-claude", "agent-start-pi", "agent-start-opencode"] {
+        let bounds = vcx.debug_bounds(fixture.header(0, icon)).expect(icon);
+        assert!(pane.contains(&bounds.origin) && pane.contains(&bounds.bottom_right()), "{icon}");
     }
-    let read = |agent: &mut Agent| {
-        let mut line = String::new();
-        agent.stream.read_line(&mut line).unwrap();
-        line
-    };
-    let line = read(&mut pi);
-    assert!(line.contains("전달할 말") && !line.contains("거절할 말"), "{line}");
-    let line = read(&mut claude);
-    assert!(line.contains("거절했습니다"), "{line}");
 }
 
 #[gpui::test]

@@ -1,11 +1,45 @@
-//! 최소 아이콘 세트.
-//!
-//! NOTE(gpui 0.2.2): `gpui::svg()`는 경로를 `AssetSource`로 해석하므로
-//! `Application::new().with_assets(..)` 로 에셋 소스를 등록해야만 동작한다.
-//! 위젯 킷은 앱 부트스트랩에 의존하지 않아야 하므로 v1은 유니코드 글리프를 쓴다.
-//! assets.rs가 생기면 `Icon::path()`를 추가해 svg로 승격한다.
-use crate::theme::theme;
-use gpui::{div, prelude::*, px, App, Hsla, IntoElement, RenderOnce, SharedString, Window};
+//! 최소 아이콘 세트 — 유니코드 글리프([`Icon`])와, 글리프로 표현할 수 없는
+//! 것을 위한 SVG 버튼([`icon_button`]).
+use crate::assets::SvgIcon;
+use crate::theme::{theme, Theme};
+use crate::ui::tooltip::TextTooltip;
+use gpui::{
+    div, prelude::*, px, svg, App, Div, ElementId, Hsla, IntoElement, MouseButton, RenderOnce,
+    SharedString, Stateful, Window,
+};
+
+/// 그림만 있는 작은 버튼. 뜻은 툴팁으로 알린다.
+///
+/// 누름을 여기서 멈춘다 — pane 헤더처럼 끌 수 있는 곳에 놓이면 누를 때 끌기가
+/// 시작되기 때문이다.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon: SvgIcon,
+    color: Hsla,
+    tooltip: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let (tooltip, hover) = (tooltip.into(), theme.hover);
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .h(px(18.))
+        .min_w(px(20.))
+        .px(px(3.))
+        .rounded(px(4.))
+        .text_size(px(11.))
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |_window, cx| TextTooltip::view(tooltip.clone(), cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(svg().path(icon.path()).size(px(13.)).flex_none().text_color(color))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {

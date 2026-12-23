@@ -3,6 +3,7 @@
 //! 기존 선언을 지우지 말 것).
 
 pub mod agent_broker;
+pub mod assets;
 pub mod displays;
 pub mod drag_ghost;
 pub mod fonts;

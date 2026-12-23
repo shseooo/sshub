@@ -1,4 +1,4 @@
-//! 에이전트 연계 화면 — 연결 메뉴, pane 배지, 메시지 기록 (docs/DESIGN-agent-link.md §8).
+//! 에이전트 연계 화면 — pane 배지, 연결 팝업, 메시지 기록 (docs/DESIGN-agent-link.md §8).
 //!
 //! `terminal_workspace`의 **자식 모듈**이라 부모 타입의 비공개 필드에 그대로
 //! 접근한다. 상태의 원본은 중계기다. 여기서는 그때그때 읽어 그리기만 한다.
@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, KeyDownEvent, Pixels, Point, SharedString, Subscription, Window,
+    anchored, deferred, div, prelude::*, px, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
 };
 use sshub_core::agent_link::{
     format_clock, AgentLinkServer, LinkView, PaneView, PeerStatus, Record, RecordState,
@@ -15,11 +15,12 @@ use sshub_core::agent_link::{
 use sshub_splits::SessionId;
 
 use super::TerminalWorkspace;
+use crate::assets::SvgIcon;
 use crate::i18n::{tr, tr_with, Lang, TrKey};
 use crate::session_registry::SessionRegistry;
-use crate::split_view::AgentBadge;
+use crate::split_view::{element_id, AgentBadge, AgentLauncher};
 use crate::theme::{theme, Theme};
-use crate::ui::{Button, ConfirmDialog, ContextMenuItem};
+use crate::ui::{icon_button, Button};
 
 /// 기록에 보여 줄 본문 길이. 그 이상은 화면을 채우기만 한다.
 const LOG_BODY_CHARS: usize = 4000;
@@ -62,7 +63,9 @@ pub(super) fn badges(
             let badge = AgentBadge {
                 text: badge_text(lang, &view).into(),
                 color: status_color(theme, view.status),
-                attention: view.pending > 0,
+                running: view.status != PeerStatus::Disconnected,
+                links: view.links.len(),
+                held: view.links.iter().any(|link| link.held),
             };
             (SessionId::new(view.session), badge)
         })
@@ -74,32 +77,36 @@ fn badge_text(lang: Lang, view: &PaneView) -> String {
     if view.queued > 0 {
         text.push_str(&format!(" · ✉ {}", view.queued));
     }
-    if view.pending > 0 {
-        let n = view.pending.to_string();
-        text.push_str(&format!(" · {}", tr_with(lang, TrKey::TermAgentPending, &[("n", &n)])));
-    }
     text
 }
 
-/// 연결 하나(두 세션)에 하는 일.
-type LinkAction = fn(&AgentLinkServer, &str, &str);
-
-fn confirm_on(server: &AgentLinkServer, a: &str, b: &str) {
-    server.set_confirm(a, b, true);
+/// pane 헤더의 시작 아이콘들.
+pub(super) fn launchers(installed: &[(&'static str, &'static str)], lang: Lang) -> Vec<AgentLauncher> {
+    installed
+        .iter()
+        .filter_map(|(id, name)| {
+            Some(AgentLauncher {
+                id,
+                icon: SvgIcon::for_agent(id)?,
+                tooltip: tr_with(lang, TrKey::TermAgentStart, &[("name", name)]).into(),
+            })
+        })
+        .collect()
 }
 
-fn confirm_off(server: &AgentLinkServer, a: &str, b: &str) {
-    server.set_confirm(a, b, false);
+/// "에이전트 연결" — 메뉴 항목과 달리 줄임표가 없다.
+pub(super) fn link_title(lang: Lang) -> &'static str {
+    tr(lang, TrKey::TermAgentLink).trim_end_matches('…')
 }
 
-/// 연결 메뉴의 내용. 왜 연결할 수 없는지도 항목으로 알려 준다 — 메뉴가 비거나
+/// 연결 팝업의 내용. 왜 연결할 수 없는지도 알려 준다 — 팝업이 비거나
 /// 안 뜨면 고장으로 보인다.
 #[derive(Debug, PartialEq, Eq)]
 enum LinkMenu {
     Off,
     OldPane,
     NoAgent,
-    Agent { me: PaneView, linked: Vec<LinkView>, others: Vec<PaneView> },
+    Agent { me: PaneView, linked: Vec<(LinkView, PeerStatus)>, others: Vec<PaneView> },
 }
 
 /// 연계는 켜져 있지만 켜기 전에 연 pane인가. 여기서 띄운 에이전트는 연결되지 않는다.
@@ -117,134 +124,61 @@ fn link_menu(server: Option<&AgentLinkServer>, session: &str) -> LinkMenu {
         return LinkMenu::NoAgent;
     };
     let me = others.remove(index);
-    let linked = me.links.clone();
-    others.retain(|view| {
-        view.status != PeerStatus::Disconnected && linked.iter().all(|l| l.session != view.session)
-    });
+    let mut linked = Vec::new();
+    for link in &me.links {
+        if let Some(peer) = others.iter().position(|view| view.session == link.session) {
+            linked.push((link.clone(), others.remove(peer).status));
+        }
+    }
+    others.retain(|view| view.status != PeerStatus::Disconnected);
     LinkMenu::Agent { me, linked, others }
 }
 
 impl TerminalWorkspace {
-    /// pane 메뉴의 "에이전트 연결…".
-    pub fn open_agent_link_menu(
+    /// 에이전트 연결 팝업 — pane 헤더의 연결 아이콘과 pane 메뉴에서 연다.
+    pub fn open_agent_links(
         &mut self,
         session: SessionId,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lang = self.lang;
+        let (registry, lang) = (self.registry.clone(), self.lang);
         let this = cx.entity().downgrade();
-        let note = |key| ContextMenuItem::entry(tr(lang, key), |_, _| {}).disabled(true);
-        let menu = link_menu(
-            self.registry.read(cx).agent_broker().map(|broker| broker.server()),
-            session.as_str(),
-        );
-
-        let mut items = Vec::new();
-        match menu {
-            LinkMenu::Off => items.push(note(TrKey::TermAgentLinkOff)),
-            LinkMenu::OldPane => items.push(note(TrKey::TermAgentLinkOldPane)),
-            LinkMenu::NoAgent => items.push(note(TrKey::TermAgentLinkNoAgent)),
-            LinkMenu::Agent { me, linked, others } => {
-                items.push(
-                    ContextMenuItem::entry(me.name.clone(), |_, _| {})
-                        .hint(Some(status_label(lang, me.status).into()))
-                        .disabled(true),
-                );
-                if linked.is_empty() && others.is_empty() {
-                    items.push(note(TrKey::TermAgentLinkNoPeers));
-                }
-                for peer in linked {
-                    let label = |key| tr_with(lang, key, &[("name", &peer.name)]);
-                    let mut actions: Vec<(TrKey, LinkAction)> = Vec::new();
-                    if peer.confirm {
-                        actions.push((TrKey::TermAgentLinkAuto, confirm_off));
-                    } else {
-                        actions.push(if peer.held {
-                            (TrKey::TermAgentLinkResume, AgentLinkServer::resume)
-                        } else {
-                            (TrKey::TermAgentLinkPause, AgentLinkServer::pause)
-                        });
-                        actions.push((TrKey::TermAgentLinkAsk, confirm_on));
-                    }
-                    actions.push((TrKey::TermAgentLinkDisconnect, AgentLinkServer::unlink));
-                    for (key, action) in actions {
-                        let (registry, me) = (self.registry.clone(), me.session.clone());
-                        let peer = peer.session.clone();
-                        items.push(ContextMenuItem::entry(label(key), move |_window, cx| {
-                            if let Some(broker) = registry.read(cx).agent_broker() {
-                                action(broker.server(), &me, &peer);
-                            }
-                        }));
-                    }
-                }
-                for peer in others {
-                    let (this, me) = (this.clone(), me.clone());
-                    let label = tr_with(lang, TrKey::TermAgentLinkConnect, &[("name", &peer.name)]);
-                    let hint = status_label(lang, peer.status);
-                    items.push(
-                        ContextMenuItem::entry(label, move |window, cx| {
-                            this.update(cx, |this, cx| this.confirm_agent_link(&me, &peer, window, cx))
-                                .ok();
-                        })
-                        .hint(Some(hint.into())),
-                    );
-                }
-            }
-        }
-        if self.registry.read(cx).agent_broker().is_some() {
-            items.push(ContextMenuItem::separator());
-            items.push(ContextMenuItem::entry(tr(lang, TrKey::TermAgentLinkLog), move |window, cx| {
+        let links = cx.new(|cx| AgentLinks {
+            _changes: cx.observe(&registry, |_, _, cx| cx.notify()),
+            registry,
+            session,
+            lang,
+            position: at,
+            connecting: None,
+            open_log: Box::new(move |window, cx| {
                 this.update(cx, |this, cx| this.open_agent_log(window, cx)).ok();
-            }));
-        }
-        self.open_menu(at, items, window, cx);
-    }
-
-    /// 연결하면 한 에이전트가 다른 에이전트의 권한을 빌릴 수 있다. 그것을 알리고
-    /// 맺는다.
-    fn confirm_agent_link(
-        &mut self,
-        a: &PaneView,
-        b: &PaneView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let lang = self.lang;
-        let this = cx.entity().downgrade();
-        let message =
-            tr_with(lang, TrKey::TermAgentLinkConfirm, &[("a", &a.name), ("b", &b.name)]);
-        let (a, b) = (a.session.clone(), b.session.clone());
-        let dialog = cx.new(|cx| {
-            ConfirmDialog::new(
-                tr(lang, TrKey::TermAgentLink).trim_end_matches('…'),
-                message,
-                tr(lang, TrKey::TermAgentLinkConfirmAction),
-                tr(lang, TrKey::CommonCancel),
-                cx,
-            )
-            .on_result(move |confirmed, window, cx| {
-                this.update(cx, |this, cx| {
-                    this.confirm = None;
-                    if confirmed {
-                        if let Some(broker) = this.registry.read(cx).agent_broker() {
-                            // 확인하는 사이 한쪽이 끝났으면 맺을 상대가 없다.
-                            let _ = broker.server().link(&a, &b);
-                        }
-                    }
-                    this.focus_active_pane(window, cx);
-                    cx.notify();
-                })
-                .ok();
-            })
+            }),
+            focus_handle: cx.focus_handle(),
         });
-        dialog.read(cx).focus(window);
-        self.confirm = Some(dialog);
+        self.agent_links_sub = Some(cx.subscribe_in(
+            &links,
+            window,
+            |this: &mut Self, links, _: &DismissEvent, window, cx| {
+                // 다른 pane의 아이콘을 누르면 새 팝업이 이미 자리를 차지했을 수 있다.
+                if this.agent_links.as_ref() != Some(links) {
+                    return;
+                }
+                this.agent_links = None;
+                if this.agent_log.is_none() {
+                    this.focus_active_pane(window, cx);
+                }
+                cx.notify();
+            },
+        ));
+        window.focus(&links.read(cx).focus_handle);
+        self.agent_links = Some(links);
         cx.notify();
     }
 
     pub fn open_agent_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_links = None;
         let (registry, lang) = (self.registry.clone(), self.lang);
         let log = cx.new(|cx| AgentLog::new(registry, lang, cx));
         self.agent_log_sub = Some(cx.subscribe_in(
@@ -266,6 +200,311 @@ impl TerminalWorkspace {
     /// 메시지 기록이 열려 있는가 (테스트용).
     pub fn agent_log_open(&self) -> bool {
         self.agent_log.is_some()
+    }
+
+    /// 연결 팝업이 열려 있는가 (테스트용).
+    pub fn agent_links_open(&self) -> bool {
+        self.agent_links.is_some()
+    }
+
+    /// 이 컴퓨터에 무엇이 설치됐는지와 무관하게 헤더를 시험하기 위한 것 (테스트용).
+    pub fn set_installed_agents(&mut self, agents: Vec<(&'static str, &'static str)>) {
+        self.installed_agents = agents;
+    }
+}
+
+/// 이 pane의 에이전트와 다른 에이전트들의 연결을 한 곳에서 맺고 관리한다.
+///
+/// 상대마다 상자 하나를 두고, 이미 연결된 쪽과 아닌 쪽을 나눠 보인다. 버튼을 눌러도
+/// 닫히지 않는다 — 여럿을 이어서 연결하는 일이 많다.
+pub struct AgentLinks {
+    registry: Entity<SessionRegistry>,
+    session: SessionId,
+    lang: Lang,
+    position: Point<Pixels>,
+    /// 연결하려고 눌러서 권한 안내를 보고 있는 상대의 세션.
+    connecting: Option<String>,
+    open_log: Box<dyn Fn(&mut Window, &mut App)>,
+    focus_handle: FocusHandle,
+    _changes: Subscription,
+}
+
+impl EventEmitter<DismissEvent> for AgentLinks {}
+
+impl AgentLinks {
+    fn with_server(&self, cx: &App, action: impl FnOnce(&AgentLinkServer, &str)) {
+        if let Some(broker) = self.registry.read(cx).agent_broker() {
+            action(broker.server(), self.session.as_str());
+        }
+    }
+
+    /// 상대 하나의 상자: 상태 점, 이름과 설명, 오른쪽에 버튼들.
+    fn card(
+        &self,
+        name: &str,
+        status: PeerStatus,
+        note: Option<(String, Hsla)>,
+        buttons: Vec<gpui::AnyElement>,
+        t: &Theme,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border_subtle)
+            .bg(t.surface)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(status_color(t, status)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(t.text)
+                                            .child(name.to_string()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(t.text_muted)
+                                            .child(status_label(self.lang, status)),
+                                    ),
+                            )
+                            .children(note.map(|(text, color)| {
+                                div().text_size(px(11.)).text_color(color).child(text)
+                            })),
+                    )
+                    .children(buttons),
+            )
+    }
+
+    fn linked_card(&self, link: LinkView, status: PeerStatus, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.lang;
+        let color = if link.held { t.warning } else { t.text_muted };
+        let note = (link_note(lang, &link), color);
+        let (icon, key, action): (_, _, LinkAction) = if link.held {
+            (SvgIcon::Play, TrKey::AgentLogResume, AgentLinkServer::resume)
+        } else {
+            (SvgIcon::Pause, TrKey::AgentLogPause, AgentLinkServer::pause)
+        };
+        let button = |id: &str, icon, color, key, action: LinkAction, cx: &mut Context<Self>| {
+            let (peer, name) = (link.session.clone(), link.name.clone());
+            icon_button(element_id(id, &link.session), icon, color, tr(lang, key), t)
+                .debug_selector(|| format!("{id}-{name}"))
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.with_server(cx, |server, me| action(server, me, &peer));
+                }))
+                .into_any_element()
+        };
+        let buttons = vec![
+            button("agent-hold", icon, color, key, action, cx),
+            button(
+                "agent-unlink",
+                SvgIcon::Unlink,
+                t.text_muted,
+                TrKey::TermAgentLinkDisconnect,
+                AgentLinkServer::unlink,
+                cx,
+            ),
+        ];
+        self.card(&link.name, status, Some(note), buttons, t)
+    }
+
+    /// 연결하면 한 에이전트가 다른 에이전트의 권한을 빌릴 수 있다. 상자 안에서
+    /// 그것을 알리고, 한 번 더 눌러야 맺는다.
+    fn other_card(&self, me: &str, peer: PaneView, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.lang;
+        let session = peer.session.clone();
+        let button = icon_button(
+            element_id("agent-connect", &peer.session),
+            SvgIcon::Link,
+            t.text_muted,
+            tr(lang, TrKey::TermAgentLinkConfirmAction),
+            t,
+        )
+        .debug_selector(|| format!("agent-connect-{}", peer.name))
+        .on_click(cx.listener(move |this, _, _window, cx| {
+            let open = this.connecting.as_ref() == Some(&session);
+            this.connecting = (!open).then(|| session.clone());
+            cx.notify();
+        }))
+        .into_any_element();
+
+        let confirming = self.connecting.as_ref() == Some(&peer.session);
+        let warning = tr_with(lang, TrKey::TermAgentLinkConfirm, &[("a", me), ("b", &peer.name)]);
+        let session = peer.session.clone();
+        self.card(&peer.name, peer.status, None, vec![button], t).when(confirming, |el| {
+            el.child(div().text_size(px(11.)).text_color(t.text_muted).child(warning)).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("agent-link-cancel", tr(lang, TrKey::CommonCancel)).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.connecting = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "agent-link-confirm".into()).child(
+                            Button::new(
+                                "agent-link-confirm",
+                                tr(lang, TrKey::TermAgentLinkConfirmAction),
+                            )
+                            .primary()
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.connecting = None;
+                                this.with_server(cx, |server, me| {
+                                    // 보는 사이 한쪽이 끝났으면 맺을 상대가 없다.
+                                    let _ = server.link(me, &session);
+                                });
+                                cx.notify();
+                            })),
+                        ),
+                    ),
+            )
+        })
+    }
+}
+
+impl Render for AgentLinks {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx).clone();
+        let lang = self.lang;
+        let server = self.registry.read(cx).agent_broker().map(|broker| broker.server());
+        let on = server.is_some();
+        let menu = link_menu(server, self.session.as_str());
+
+        let muted = |text: String| div().text_size(px(12.)).text_color(t.text_muted).child(text);
+        let heading = |key, count: usize| {
+            div()
+                .pt(px(4.))
+                .text_size(px(11.))
+                .text_color(t.text_muted)
+                .child(format!("{} {count}", tr(lang, key)))
+        };
+        let mut title = link_title(lang).to_string();
+        let mut body: Vec<gpui::AnyElement> = Vec::new();
+        match menu {
+            LinkMenu::Off => body.push(muted(tr(lang, TrKey::TermAgentLinkOff).into()).into_any_element()),
+            LinkMenu::OldPane => {
+                body.push(muted(tr(lang, TrKey::TermAgentLinkOldPane).into()).into_any_element())
+            }
+            LinkMenu::NoAgent => {
+                body.push(muted(tr(lang, TrKey::TermAgentLinkNoAgent).into()).into_any_element())
+            }
+            LinkMenu::Agent { me, linked, others } => {
+                title = format!("{title} — {}", me.name);
+                body.push(heading(TrKey::TermAgentLinksLinked, linked.len()).into_any_element());
+                if linked.is_empty() {
+                    body.push(muted(tr(lang, TrKey::AgentLogNoLinks).into()).into_any_element());
+                }
+                for (link, status) in linked {
+                    body.push(self.linked_card(link, status, &t, cx).into_any_element());
+                }
+                body.push(heading(TrKey::TermAgentLinksOthers, others.len()).into_any_element());
+                if others.is_empty() {
+                    body.push(muted(tr(lang, TrKey::TermAgentLinkNoPeers).into()).into_any_element());
+                }
+                for peer in others {
+                    body.push(self.other_card(&me.name, peer, &t, cx).into_any_element());
+                }
+            }
+        }
+
+        let popup = div()
+            .id("agent-links")
+            .debug_selector(|| "agent-links-popup".into())
+            .track_focus(&self.focus_handle)
+            .occlude()
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(DismissEvent);
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _window, cx| cx.emit(DismissEvent)))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w(px(340.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.elevated)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(t.text).child(title),
+                    )
+                    .when(on, |el| {
+                        el.child(
+                            icon_button(
+                                "agent-links-log",
+                                SvgIcon::Messages,
+                                t.text_muted,
+                                tr(lang, TrKey::TermAgentLinkLog),
+                                &t,
+                            )
+                            .debug_selector(|| "agent-links-log".into())
+                            .on_click(cx.listener(|this, _, window, cx| (this.open_log)(window, cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("agent-links-body")
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    // 상자가 많으면 줄어들어 겹치지 않고 스크롤돼야 한다.
+                    .children(body.into_iter().map(|row| div().flex_none().child(row))),
+            );
+
+        div().child(
+            deferred(
+                anchored().position(self.position).snap_to_window_with_margin(px(8.)).child(popup),
+            )
+            .with_priority(2),
+        )
+    }
+}
+
+/// 연결 하나(두 세션)에 하는 일.
+type LinkAction = fn(&AgentLinkServer, &str, &str);
+
+fn link_note(lang: Lang, link: &LinkView) -> String {
+    match link.budget {
+        _ if link.held => tr(lang, TrKey::AgentLogPaused).to_string(),
+        Some(left) => tr_with(lang, TrKey::AgentLogBudget, &[("n", &left.to_string())]),
+        None => tr(lang, TrKey::AgentLogUnlimited).to_string(),
     }
 }
 
@@ -295,33 +534,18 @@ impl AgentLog {
     }
 
     fn render_link(&self, ix: usize, pane: &PaneView, link: &LinkView, t: &Theme) -> impl IntoElement {
-        let lang = self.lang;
-        let paused = !link.confirm && link.held;
-        // 확인 모드에서는 승인 없이 나가는 것이 없으므로 일시 정지가 필요 없다.
-        let (note, actions): (String, Vec<(TrKey, LinkAction)>) = if link.confirm {
-            let note = tr(lang, TrKey::AgentLogConfirm).to_string();
-            (note, vec![(TrKey::AgentLogAuto, confirm_off)])
-        } else if paused {
-            let note = tr(lang, TrKey::AgentLogPaused).to_string();
-            let resume = (TrKey::AgentLogResume, AgentLinkServer::resume as LinkAction);
-            (note, vec![(TrKey::AgentLogAsk, confirm_on), resume])
+        let (key, action): (_, LinkAction) = if link.held {
+            (TrKey::AgentLogResume, AgentLinkServer::resume)
         } else {
-            let note = match link.budget {
-                Some(left) => tr_with(lang, TrKey::AgentLogBudget, &[("n", &left.to_string())]),
-                None => tr(lang, TrKey::AgentLogUnlimited).to_string(),
-            };
-            let pause = (TrKey::AgentLogPause, AgentLinkServer::pause as LinkAction);
-            (note, vec![(TrKey::AgentLogAsk, confirm_on), pause])
+            (TrKey::AgentLogPause, AgentLinkServer::pause)
         };
-        let buttons = actions.into_iter().enumerate().map(|(i, (key, action))| {
-            let (registry, a, b) = (self.registry.clone(), pane.session.clone(), link.session.clone());
-            let button = Button::new(("agent-link-action", ix * 2 + i), tr(lang, key));
-            let button = if key == TrKey::AgentLogResume { button.primary() } else { button };
-            button.on_click(move |_, _window, cx| {
-                if let Some(broker) = registry.read(cx).agent_broker() {
-                    action(broker.server(), &a, &b);
-                }
-            })
+        let (registry, a, b) = (self.registry.clone(), pane.session.clone(), link.session.clone());
+        let button = Button::new(("agent-link-action", ix), tr(self.lang, key));
+        let button = if link.held { button.primary() } else { button };
+        let button = button.on_click(move |_, _window, cx| {
+            if let Some(broker) = registry.read(cx).agent_broker() {
+                action(broker.server(), &a, &b);
+            }
         });
         div()
             .flex()
@@ -340,34 +564,17 @@ impl AgentLog {
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(12.))
-                    .text_color(if paused { t.warning } else { t.text_muted })
-                    .child(note),
+                    .text_color(if link.held { t.warning } else { t.text_muted })
+                    .child(link_note(self.lang, link)),
             )
-            .children(buttons)
+            .child(button)
     }
 
     fn render_record(&self, record: &Record, t: &Theme) -> impl IntoElement {
         let (state, color) = match record.state {
-            RecordState::Pending => (TrKey::AgentLogPending, t.warning),
             RecordState::Queued => (TrKey::AgentLogQueued, t.text_muted),
             RecordState::Delivered => (TrKey::AgentLogDelivered, t.text_disabled),
             RecordState::Dropped => (TrKey::AgentLogDropped, t.danger),
-            RecordState::Rejected => (TrKey::AgentLogRejected, t.danger),
-        };
-        let pending = record.state == RecordState::Pending;
-        // 승인할 글은 자르지 않는다 — 보지 못한 내용을 승인하게 된다.
-        let body = clip(&record.body, if pending { usize::MAX } else { LOG_BODY_CHARS });
-        let decide = |key, selector: &'static str, action: fn(&AgentLinkServer, u64)| {
-            let (registry, id) = (self.registry.clone(), record.id);
-            let button = Button::new((selector, id as usize), tr(self.lang, key));
-            let button = if key == TrKey::AgentLogApprove { button.primary() } else { button };
-            div().debug_selector(|| format!("{selector}-{id}")).child(button.on_click(
-                move |_, _window, cx| {
-                    if let Some(broker) = registry.read(cx).agent_broker() {
-                        action(broker.server(), id);
-                    }
-                },
-            ))
         };
         let reply = record.reply_to.map(|id| format!(" ↩ #{id}")).unwrap_or_default();
         div()
@@ -393,18 +600,8 @@ impl AgentLog {
                     .w_full()
                     .text_size(px(13.))
                     .text_color(t.text)
-                    .child(body),
+                    .child(clip(&record.body, LOG_BODY_CHARS)),
             )
-            .when(pending, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.))
-                        .child(decide(TrKey::AgentLogApprove, "agent-approve", AgentLinkServer::approve))
-                        .child(decide(TrKey::AgentLogReject, "agent-reject", AgentLinkServer::reject)),
-                )
-            })
     }
 }
 
@@ -530,7 +727,7 @@ mod tests {
             panic!("에이전트가 있는 pane이다");
         };
         assert_eq!(me.name, "claude-1");
-        assert_eq!(linked.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["pi-1"]);
+        assert_eq!(linked.iter().map(|(l, _)| l.name.as_str()).collect::<Vec<_>>(), ["pi-1"]);
         assert_eq!(others.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["pi-2"]);
     }
 
@@ -541,14 +738,11 @@ mod tests {
             name: "pi-1".into(),
             status: PeerStatus::Busy,
             queued: 0,
-            pending: 0,
             links: vec![],
         };
         assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중");
         view.queued = 2;
         assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중 · ✉ 2");
-        view.pending = 1;
-        assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중 · ✉ 2 · 확인 필요 1");
     }
 
     #[test]
