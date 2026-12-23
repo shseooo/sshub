@@ -279,6 +279,18 @@ impl SessionRegistry {
             .map(PathBuf::from)
     }
 
+    /// 로컬 pane의 작업 폴더. 셸이 끝났으면 마지막으로 저장된 것.
+    pub fn local_cwd(&self, session_id: &SessionId, cx: &mut App) -> Option<String> {
+        self.live_local_cwd(session_id, cx)
+            .map(|cwd| cwd.to_string_lossy().into_owned())
+            .or_else(|| self.cwds.get(session_id.as_str()))
+    }
+
+    /// 아직 시작하지 않은 로컬 세션이 열릴 폴더. 그 사이 사라진 폴더면 홈에서 연다.
+    pub fn set_start_cwd(&mut self, session_id: &SessionId, cwd: &str) {
+        self.cwds.set(session_id.as_str(), cwd);
+    }
+
     /// 살아 있는 로컬 세션들의 cwd를 저장한다. **PTY를 죽이기 전에** 부를 것 —
     /// 죽은 프로세스의 cwd는 읽을 수 없다.
     pub fn snapshot_cwds(&mut self, cx: &mut App) {

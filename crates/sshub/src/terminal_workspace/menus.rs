@@ -54,6 +54,7 @@ impl TerminalWorkspace {
                 if this.confirm.is_none()
                     && this.agent_log.is_none()
                     && this.agent_links.is_none()
+                    && this.layouts.is_none()
                 {
                     this.focus_active_pane(window, cx);
                 }
@@ -242,6 +243,12 @@ impl TerminalWorkspace {
                 .disabled(index == 0)
             },
             ContextMenuItem::separator(),
+            {
+                let (this, id) = (this.clone(), tab_id.clone());
+                ContextMenuItem::entry(tr(lang, TrKey::TermLayouts), move |window, cx| {
+                    this.update(cx, |this, cx| this.open_layouts(id.clone(), at, window, cx)).ok();
+                })
+            },
             {
                 let (this, id) = (this.clone(), tab_id.clone());
                 ContextMenuItem::entry(tr(lang, TrKey::TermMoveToNewWindow), move |window, cx| {

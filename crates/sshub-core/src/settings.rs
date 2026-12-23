@@ -51,6 +51,9 @@ pub struct Settings {
     /// 다중 창(신규): 창별 bounds + 레이아웃. 비어 있으면 단일 창으로 시작한다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<serde_json::Value>,
+    /// 사용자가 이름을 붙여 저장한 분할 레이아웃 (`sshub_splits::SavedSplit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_layouts: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +149,7 @@ impl Default for Settings {
             agent_link_limit: LINK_BUDGET,
             terminal_layout: None,
             windows: Vec::new(),
+            saved_layouts: Vec::new(),
         }
     }
 }

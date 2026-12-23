@@ -17,10 +17,12 @@ pub enum SvgIcon {
     Pause,
     Play,
     Messages,
+    Layout,
+    Trash,
 }
 
 impl SvgIcon {
-    const ALL: [SvgIcon; 8] = [
+    const ALL: [SvgIcon; 10] = [
         SvgIcon::Claude,
         SvgIcon::Pi,
         SvgIcon::Opencode,
@@ -29,6 +31,8 @@ impl SvgIcon {
         SvgIcon::Pause,
         SvgIcon::Play,
         SvgIcon::Messages,
+        SvgIcon::Layout,
+        SvgIcon::Trash,
     ];
 
     /// `SessionAgent::id`에 해당하는 아이콘.
@@ -60,6 +64,8 @@ impl SvgIcon {
             SvgIcon::Pause => asset!("pause.svg"),
             SvgIcon::Play => asset!("play.svg"),
             SvgIcon::Messages => asset!("messages.svg"),
+            SvgIcon::Layout => asset!("layout.svg"),
+            SvgIcon::Trash => asset!("trash.svg"),
         }
     }
 }

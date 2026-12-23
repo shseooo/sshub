@@ -7,10 +7,12 @@
 //!
 //! id(세션/스플릿/탭)는 전부 외부에서 생성해 주입한다 — 이 크레이트는 순수 로직만.
 
+mod saved;
 mod tabs;
 mod tree;
 mod types;
 
+pub use saved::*;
 pub use tabs::*;
 pub use tree::*;
 pub use types::*;

@@ -148,7 +148,7 @@ fn the_popup_links_pauses_and_unlinks_without_closing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_popup_stays_on_screen_with_many_agents(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
-    vcx.simulate_resize(size(px(760.), px(600.)));
+    vcx.simulate_resize(size(px(760.), px(480.)));
     let mut agents = vec![fixture.attach(0, "claude", &mut vcx)];
     for n in 0..15 {
         agents.push(fixture.attach_session(SessionId::new(format!("other-{n}")), "pi", &mut vcx));
@@ -162,7 +162,7 @@ fn the_popup_stays_on_screen_with_many_agents(cx: &mut TestAppContext) {
     });
     click(fixture.header(0, "agent-links"), &mut vcx);
     let popup = vcx.debug_bounds("agent-links-popup").unwrap();
-    assert!(popup.top() >= px(0.) && popup.bottom() <= px(600.), "{popup:?}");
+    assert!(popup.top() >= px(0.) && popup.bottom() <= px(480.), "{popup:?}");
     assert!(popup.left() >= px(0.) && popup.right() <= px(760.), "{popup:?}");
     let first = vcx.debug_bounds("agent-hold-pi-4").unwrap();
     let second = vcx.debug_bounds("agent-hold-pi-5").unwrap();

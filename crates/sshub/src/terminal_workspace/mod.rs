@@ -9,6 +9,7 @@
 mod agents;
 mod closing;
 mod drag_drop;
+mod layouts;
 mod menus;
 mod renaming;
 
@@ -112,6 +113,9 @@ pub struct TerminalWorkspace {
     /// 에이전트 연결 팝업.
     agent_links: Option<Entity<agents::AgentLinks>>,
     agent_links_sub: Option<Subscription>,
+    /// 분할 레이아웃 저장·불러오기 팝업.
+    layouts: Option<Entity<layouts::Layouts>>,
+    layouts_sub: Option<Subscription>,
     /// 설치된 에이전트의 (id, 이름) — pane 헤더의 시작 아이콘.
     installed_agents: Vec<(&'static str, &'static str)>,
     divider: Option<DividerGrab>,
@@ -201,6 +205,8 @@ impl TerminalWorkspace {
             agent_log_sub: None,
             agent_links: None,
             agent_links_sub: None,
+            layouts: None,
+            layouts_sub: None,
             // 렌더마다 디스크를 보지 않게 창을 열 때 한 번만 확인한다.
             installed_agents: sshub_core::agent_sessions::Env::from_process()
                 .map(|env| sshub_core::agent_sessions::installed(&env))
@@ -1011,6 +1017,7 @@ impl TerminalWorkspace {
         let rename = cx.entity().downgrade();
         let tab_menu = cx.entity().downgrade();
         let new_tab = cx.entity().downgrade();
+        let layouts = cx.entity().downgrade();
         let drag_start = cx.entity().downgrade();
         let drag_over_bar = cx.entity().downgrade();
         let drop_tab = cx.entity().downgrade();
@@ -1044,6 +1051,15 @@ impl TerminalWorkspace {
             }),
             new_tab: Box::new(move |window, cx| {
                 new_tab.update(cx, |this, cx| this.new_tab(window, cx)).ok();
+            }),
+            layouts: Box::new(move |at, window, cx| {
+                layouts
+                    .update(cx, |this, cx| {
+                        if let Some(tab) = this.active_tab.clone() {
+                            this.open_layouts(tab, at, window, cx);
+                        }
+                    })
+                    .ok();
             }),
             drag_over_bar: Box::new(move |x, _window, cx| {
                 drag_over_bar
@@ -1145,6 +1161,7 @@ impl Render for TerminalWorkspace {
             renaming: self.rename.as_ref().map(|(id, input)| (id, input)),
             geometry: self.geometry.clone(),
             insert_at,
+            layouts_tooltip: tr(self.lang, TrKey::TermLayouts).trim_end_matches('…').into(),
             handlers: tab_handlers,
             theme: &theme,
         });
@@ -1236,6 +1253,9 @@ impl Render for TerminalWorkspace {
         }
         if let Some(links) = self.agent_links.clone() {
             root = root.child(links);
+        }
+        if let Some(layouts) = self.layouts.clone() {
+            root = root.child(layouts);
         }
         if let Some(log) = self.agent_log.clone() {
             root = root.child(ModalOverlay::new(log).on_backdrop_click(cx.listener(

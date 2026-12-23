@@ -482,7 +482,7 @@ impl Render for AgentLinks {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .max_h(px(420.))
+                    .max_h(px(400.))
                     .overflow_y_scroll()
                     // 상자가 많으면 줄어들어 겹치지 않고 스크롤돼야 한다.
                     .children(body.into_iter().map(|row| div().flex_none().child(row))),

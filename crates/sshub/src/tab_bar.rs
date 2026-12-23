@@ -18,10 +18,11 @@ use gpui::{
 };
 use sshub_splits::{tab_title, TabId, TerminalTab};
 
+use crate::assets::SvgIcon;
 use crate::split_view::{element_id, ActiveTabDrag, DragGhost, GeometryRef, PaneDrag, TabDrag};
 use crate::theme::Theme;
 use crate::ui::tooltip::TextTooltip;
-use crate::ui::TextInput;
+use crate::ui::{icon_button, TextInput};
 
 pub const TAB_BAR_HEIGHT: f32 = 30.0;
 /// 삽입 위치 캐럿의 두께.
@@ -29,6 +30,7 @@ const CARET_WIDTH: f32 = 2.0;
 
 pub type TabCallback = Box<dyn Fn(TabId, &mut Window, &mut App)>;
 pub type BarCallback = Box<dyn Fn(&mut Window, &mut App)>;
+pub type BarPointCallback = Box<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 pub type TabDropCallback = Box<dyn Fn(TabDrag, &mut Window, &mut App)>;
 pub type PaneDropCallback = Box<dyn Fn(PaneDrag, &mut Window, &mut App)>;
 /// 우클릭 — 포인터의 **창 좌표**를 그대로 넘긴다(컨텍스트 메뉴가 거기 뜬다).
@@ -44,6 +46,8 @@ pub struct TabBarHandlers {
     /// 우클릭 — 탭 컨텍스트 메뉴. **활성 탭을 바꾸지 않는다**.
     pub context_menu: TabMenuCallback,
     pub new_tab: BarCallback,
+    /// 분할 레이아웃 저장·불러오기 — 누른 자리(창 좌표)에 팝업이 뜬다.
+    pub layouts: BarPointCallback,
     /// 드래그 시작 — 커서를 따라다닐 미리보기를 띄운다(`crate::drag_ghost`).
     pub drag_start: TabCallback,
     /// 드래그가 탭바 위를 지날 때 — 삽입 표시(캐럿)의 위치를 정한다.
@@ -62,6 +66,7 @@ pub struct TabBarCtx<'a> {
     pub geometry: GeometryRef,
     /// 지금 놓으면 탭이 들어갈 자리 (0..=len). 그 경계에 캐럿을 그린다.
     pub insert_at: Option<usize>,
+    pub layouts_tooltip: SharedString,
     pub handlers: Rc<TabBarHandlers>,
     pub theme: &'a Theme,
 }
@@ -85,8 +90,8 @@ pub fn render_tab_bar(ctx: &TabBarCtx<'_>) -> AnyElement {
         .flex_row()
         .items_center()
         .h(px(TAB_BAR_HEIGHT))
-        .w_full()
-        .flex_shrink_0()
+        .flex_1()
+        .min_w(px(0.0))
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
@@ -125,7 +130,7 @@ pub fn render_tab_bar(ctx: &TabBarCtx<'_>) -> AnyElement {
     let drop_pane = ctx.handlers.clone();
     let over_tab = ctx.handlers.clone();
     let over_pane = ctx.handlers.clone();
-    strip
+    let strip = strip
         .child(div().flex_grow().h_full())
         // `on_drag_move`는 히트박스와 무관하게 **모든** 이동에서 불린다.
         // 그래서 탭바 위인지는 여기서 직접 판정한다 — 벗어나면 `None`을 보내
@@ -143,8 +148,31 @@ pub fn render_tab_bar(ctx: &TabBarCtx<'_>) -> AnyElement {
         })
         .on_drop::<PaneDrag>(move |drag, window, cx| {
             (drop_pane.drop_pane)(drag.clone(), window, cx);
-        })
-        .into_any_element()
+        });
+
+    // 탭 스트립 밖에 둔다 — 안에 두면 탭이 많을 때 잘려서 누를 수 없다.
+    let layouts = ctx.handlers.clone();
+    let layouts = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(TAB_BAR_HEIGHT))
+        .px_1()
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon_button(
+                "tab-bar-layouts",
+                SvgIcon::Layout,
+                theme.text_muted,
+                ctx.layouts_tooltip.clone(),
+                theme,
+            )
+            .debug_selector(|| "tab-bar-layouts".into())
+            .on_click(move |event, window, cx| (layouts.layouts)(event.position(), window, cx)),
+        );
+    div().flex().flex_row().w_full().flex_shrink_0().child(strip).child(layouts).into_any_element()
 }
 
 /// 삽입 위치 캐럿.

@@ -1253,5 +1253,45 @@
     "en": "{name}: start or resume a session",
     "ko": "{name} 세션 시작·이어 열기",
     "ja": "{name} のセッションを開始・再開"
+  },
+  "term.layouts": {
+    "en": "Save or open split layout…",
+    "ko": "분할 레이아웃 저장·불러오기…",
+    "ja": "分割レイアウトの保存・読み込み…"
+  },
+  "term.layoutSaveCurrent": {
+    "en": "Save this tab’s split layout",
+    "ko": "이 탭의 분할 상태 저장",
+    "ja": "このタブの分割状態を保存"
+  },
+  "term.layoutName": {
+    "en": "Name",
+    "ko": "이름",
+    "ja": "名前"
+  },
+  "term.layoutOverwrite": {
+    "en": "Overwrite",
+    "ko": "덮어쓰기",
+    "ja": "上書き"
+  },
+  "term.layoutsSaved": {
+    "en": "Saved layouts (click to open in a new tab)",
+    "ko": "저장한 레이아웃 (누르면 새 탭으로 열기)",
+    "ja": "保存したレイアウト (クリックで新規タブに開く)"
+  },
+  "term.layoutsEmpty": {
+    "en": "No saved layouts",
+    "ko": "저장한 레이아웃이 없습니다",
+    "ja": "保存したレイアウトはありません"
+  },
+  "term.layoutPanes": {
+    "en": "{n} pane(s)",
+    "ko": "pane {n}개",
+    "ja": "ペイン {n} 個"
+  },
+  "term.layoutDeleteConfirm": {
+    "en": "Delete this layout?",
+    "ko": "이 레이아웃을 삭제할까요?",
+    "ja": "このレイアウトを削除しますか？"
   }
 }
