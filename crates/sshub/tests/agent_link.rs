@@ -13,7 +13,19 @@ use sshub_core::agent_link::PeerStatus;
 use sshub_splits::{SessionId, SplitDirection};
 
 /// 끊으면 에이전트가 떠난 것이 되므로 테스트가 끝날 때까지 쥐고 있는다.
-struct Agent(#[allow(dead_code)] BufReader<UnixStream>);
+struct Agent {
+    stream: BufReader<UnixStream>,
+    token: String,
+}
+
+impl Agent {
+    fn call(&mut self, op: &str, cx: &mut VisualTestContext) {
+        writeln!(self.stream.get_mut(), r#"{{"v":1,"token":"{}",{op}}}"#, self.token).unwrap();
+        self.stream.read_line(&mut String::new()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+}
 
 struct Fixture {
     window: WindowHandle<TerminalWorkspace>,
@@ -67,7 +79,7 @@ impl Fixture {
         // 변경 신호는 응답보다 조금 늦게 다른 스레드에서 온다.
         std::thread::sleep(Duration::from_millis(50));
         cx.run_until_parked();
-        Agent(stream)
+        Agent { stream, token }
     }
 
     /// `pane` 헤더에 있는 요소의 선택자.
@@ -173,6 +185,60 @@ fn the_popup_stays_on_screen_with_many_agents(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_last_prompt_opens_a_list_to_copy_from(cx: &mut TestAppContext) {
+    let (fixture, mut vcx) = setup(cx);
+    vcx.simulate_resize(size(px(760.), px(480.)));
+    let mut agent = fixture.attach(0, "claude", &mut vcx);
+    let line = fixture.header(0, "agent-prompt");
+    assert!(vcx.debug_bounds(line).is_none(), "친 말이 없으면 자리를 차지하지 않는다");
+    for n in 0..20 {
+        let text = format!("{n}번째 지시 {}", "길게 ".repeat(60));
+        agent.call(&format!(r#""op":"prompt","text":"{text}""#), &mut vcx);
+    }
+    agent.call(r#""op":"prompt","text":"첫 줄\n둘째 줄""#, &mut vcx);
+    let open =
+        |vcx: &mut VisualTestContext| fixture.window.update(vcx, |ws, _, _| ws.prompts_open()).unwrap();
+
+    // 긴 프롬프트가 다른 단추를 헤더 밖으로 밀어내면 안 된다.
+    let pane = fixture.window.update(&mut vcx, |ws, _, _| ws.pane_bounds()[0].1).unwrap();
+    let links = vcx.debug_bounds(fixture.header(0, "agent-links")).unwrap();
+    assert!(links.right() <= pane.right(), "{links:?} {pane:?}");
+
+    click(line, &mut vcx);
+    assert!(open(&mut vcx));
+    let popup = vcx.debug_bounds("agent-prompts-popup").unwrap();
+    assert!(popup.top() >= px(0.) && popup.bottom() <= px(480.), "{popup:?}");
+    assert!(popup.left() >= px(0.) && popup.right() <= px(760.), "{popup:?}");
+    let (first, second) =
+        (vcx.debug_bounds("agent-prompt-row-0").unwrap(), vcx.debug_bounds("agent-prompt-row-1").unwrap());
+    assert!(second.top() >= first.bottom() && first.right() < popup.right(), "{first:?} {second:?}");
+
+    click("agent-prompt-copy-0", &mut vcx);
+    assert!(!open(&mut vcx));
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("첫 줄\n둘째 줄"));
+
+    click(line, &mut vcx);
+    let prompts = |vcx: &mut VisualTestContext| {
+        fixture.registry.update(vcx, |reg, _| {
+            reg.agent_broker().unwrap().server().prompts(fixture.panes[0].as_str())
+        })
+    };
+    let trash = vcx.debug_bounds("agent-prompt-delete-0").unwrap();
+    assert!(trash.right() < popup.right(), "{trash:?}");
+    assert_eq!(prompts(&mut vcx).len(), 21);
+    click("agent-prompt-delete-0", &mut vcx);
+    click("agent-prompt-delete-0", &mut vcx);
+    let left = prompts(&mut vcx);
+    assert_eq!(left.len(), 19);
+    assert!(left.last().unwrap().starts_with("18번째"), "최신 것부터 지웠다");
+    assert!(open(&mut vcx), "이어서 지울 수 있게 열어 둔다");
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!open(&mut vcx));
+}
+
+#[gpui::test]
 fn every_installed_agent_has_a_start_icon_inside_the_header(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
     fixture
@@ -182,13 +248,14 @@ fn every_installed_agent_has_a_start_icon_inside_the_header(cx: &mut TestAppCont
                 ("claude", "Claude Code"),
                 ("pi", "pi"),
                 ("opencode", "opencode"),
+                ("codex", "Codex"),
             ]);
             cx.notify();
         })
         .unwrap();
     vcx.run_until_parked();
     let pane = fixture.window.update(&mut vcx, |ws, _, _| ws.pane_bounds()[0].1).unwrap();
-    for icon in ["agent-start-claude", "agent-start-pi", "agent-start-opencode"] {
+    for icon in ["agent-start-claude", "agent-start-pi", "agent-start-opencode", "agent-start-codex"] {
         let bounds = vcx.debug_bounds(fixture.header(0, icon)).expect(icon);
         assert!(pane.contains(&bounds.origin) && pane.contains(&bounds.bottom_right()), "{icon}");
     }

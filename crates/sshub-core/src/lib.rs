@@ -11,6 +11,7 @@ pub mod crypto;
 pub mod error;
 pub mod favorite_paths;
 pub mod fsutil;
+pub mod git_worktree;
 pub mod key_files;
 pub mod key_migration;
 pub mod key_scan;

@@ -94,6 +94,8 @@ pub enum FocusDir {
 /// pane 헤더의 에이전트 배지.
 pub struct AgentBadge {
     pub text: SharedString,
+    /// 사용자가 마지막으로 친 말의 첫 줄.
+    pub prompt: Option<SharedString>,
     /// 상태 점의 색.
     pub color: gpui::Hsla,
     /// 에이전트가 떠 있다. 끝났으면 이름만 남고 새로 시작할 수 있다.
@@ -126,6 +128,7 @@ pub struct PaneTreeCtx<'a> {
     pub agents: HashMap<SessionId, AgentBadge>,
     pub launchers: Vec<AgentLauncher>,
     pub link_tooltip: SharedString,
+    pub prompts_tooltip: SharedString,
     /// 이 탭의 leaf 수 — 헤더 표시 여부의 유일한 근거([`pane_header_visible`]).
     pub leaf_count: usize,
     /// 드래그가 올라와 있는 pane과 그때의 삽입 방향 (드롭 미리보기).
@@ -162,6 +165,8 @@ pub struct PaneHandlers {
     /// 에이전트 배지 클릭 — 메시지 기록 열기.
     pub agent_log: PaneCallback,
     pub agent_start: AgentStartCallback,
+    /// 마지막 프롬프트 클릭 — 지난 프롬프트 목록 열기.
+    pub agent_prompts: PaneMenuCallback,
     /// 연결 아이콘 클릭 — 연결 팝업 열기.
     pub agent_links: PaneMenuCallback,
     pub divider_down: DividerCallback,
@@ -585,12 +590,16 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
         .filter(|(id, _)| *id == &session_id)
         .map(|(_, input)| input.clone());
 
+    let prompt = ctx.agents.get(&session_id).and_then(|badge| badge.prompt.clone());
     let title: AnyElement = match renaming {
         Some(input) => div().w(px(140.0)).flex_shrink_0().child(input).into_any_element(),
         // 탭과 같은 규칙 — nowrap 없이 overflow만 걸면 긴 이름이 접혀 헤더 높이를
         // 밀어낸다. 전체 이름은 헤더 호버 툴팁에서 본다.
-        None => div()
-            .flex_grow()
+        None => match prompt {
+            None => div().flex_grow(),
+            // 남는 자리는 프롬프트가 쓴다.
+            Some(_) => div().max_w(relative(0.35)),
+        }
             .min_w(px(0.))
             .truncate()
             .text_xs()
@@ -627,6 +636,28 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
             // 헤더는 드래그 손잡이다. 여기서 멈추지 않으면 누를 때 끌기가 시작된다.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| (handlers.agent_log)(id.clone(), window, cx))
+    });
+
+    let prompt = prompt.map(|text| {
+        let (handlers, id) = (ctx.handlers.clone(), session_id.clone());
+        let tooltip = ctx.prompts_tooltip.clone();
+        // 헤더의 대부분을 차지하므로 여기를 잡고도 pane을 끌 수 있어야 한다.
+        // 그래서 다른 단추와 달리 mouse_down을 막지 않는다.
+        div()
+            .id(element_id("agent-prompt", session_id.as_str()))
+            .debug_selector(|| format!("agent-prompt-{}", session_id.as_str()))
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_xs()
+            .text_color(theme.text_disabled)
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme.text))
+            .tooltip(move |_window, cx| TextTooltip::view(tooltip.clone(), cx))
+            .child(format!("› {text}"))
+            .on_click(move |event, window, cx| {
+                (handlers.agent_prompts)(id.clone(), event.position(), window, cx)
+            })
     });
 
     let link = ctx.agents.get(&session_id).map(|badge| {
@@ -684,6 +715,7 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
         .border_color(if focused { theme.accent } else { theme.border_subtle })
         .cursor(CursorStyle::OpenHand)
         .child(title)
+        .children(prompt)
         .children(launchers)
         .children(badge)
         .children(link)
@@ -903,6 +935,7 @@ mod tests {
             cwd_from_session: None,
         };
         let badge = |running| AgentBadge {
+            prompt: None,
             text: "".into(),
             color: gpui::black(),
             running,

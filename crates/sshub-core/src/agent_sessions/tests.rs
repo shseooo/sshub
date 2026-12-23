@@ -39,7 +39,7 @@ fn safe_ids_are_alphanumeric_dash_underscore_only() {
 fn resume_command_refuses_unknown_agents_and_unsafe_ids() {
     assert_eq!(resume_command("claude", "abc-123").as_deref(), Some("claude --resume abc-123"));
     assert_eq!(resume_command("pi", "abc-123").as_deref(), Some("pi --session abc-123"));
-    assert_eq!(resume_command("codex", "abc-123"), None);
+    assert_eq!(resume_command("vim", "abc-123"), None);
     assert_eq!(resume_command("claude", "abc;rm"), None);
 }
 
@@ -274,6 +274,49 @@ fn pi_session_dir_can_be_overridden() {
     write(&dir.join("s.jsonl"), &[&pi_header("s1", CWD), &pi_user("hi")]);
     assert!(Pi.is_available(&env));
     assert_eq!(list_sessions(&Pi, &env, Path::new(CWD), 10).len(), 1);
+}
+
+// ---- codex -------------------------------------------------------------
+
+fn codex_file(home: &Path, day: &str, id: &str) -> PathBuf {
+    home.join(".codex/sessions").join(day).join(format!("rollout-2026-12-23T10-00-00-{id}.jsonl"))
+}
+
+fn codex_meta(id: &str, cwd: &str, source: &str) -> String {
+    format!(
+        r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":"{cwd}","thread_source":"{source}"}}}}"#
+    )
+}
+
+fn codex_user(text: &str) -> String {
+    format!(
+        r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"UserMessage","content":[{{"type":"text","text":"{text}"}}]}}}}}}"#
+    )
+}
+
+#[test]
+fn codex_lists_this_folders_sessions_across_date_folders() {
+    let home = tempfile::tempdir().unwrap();
+    let old = codex_file(home.path(), "2026/11/30", "s-old");
+    write(&old, &[&codex_meta("s-old", CWD, "user"), &codex_user("옛 질문"), &codex_user("둘째")]);
+    set_mtime(&old, 100);
+    let named = codex_file(home.path(), "2026/12/23", "s-named");
+    write(&named, &[&codex_meta("s-named", CWD, "user"), &codex_user("질문")]);
+    write(
+        &home.path().join(".codex/session_index.jsonl"),
+        &[r#"{"id":"s-named","thread_name":"처음"}"#, r#"{"id":"s-named","thread_name":"바꾼 이름"}"#],
+    );
+    let other = codex_file(home.path(), "2026/12/23", "s-other");
+    write(&other, &[&codex_meta("s-other", "/elsewhere", "user"), &codex_user("남의 폴더")]);
+    let sub = codex_file(home.path(), "2026/12/23", "s-sub");
+    write(&sub, &[&codex_meta("s-sub", CWD, "subagent"), &codex_user("하위 에이전트")]);
+    // 아무 말도 하지 않고 닫은 세션.
+    write(&codex_file(home.path(), "2026/12/22", "s-empty"), &[&codex_meta("s-empty", CWD, "user")]);
+
+    let sessions = list_sessions(&Codex, &env_in(home.path()), Path::new(CWD), 10);
+    let found: Vec<_> = sessions.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect();
+    assert_eq!(found, [("s-named", "바꾼 이름"), ("s-old", "옛 질문")]);
+    assert_eq!(resume_command("codex", "s-old").as_deref(), Some("codex resume s-old"));
 }
 
 // ---- 합성 --------------------------------------------------------------

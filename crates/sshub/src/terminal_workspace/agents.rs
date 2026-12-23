@@ -10,8 +10,10 @@ use gpui::{
     Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
 };
 use sshub_core::agent_link::{
-    format_clock, AgentLinkServer, LinkView, PaneView, PeerStatus, Record, RecordState,
+    format_clock, AgentLinkServer, LinkView, PaneView, PeerStatus, Record, RecordState, Task,
+    TaskState,
 };
+use sshub_core::agent_sessions::title_line;
 use sshub_splits::SessionId;
 
 use super::TerminalWorkspace;
@@ -24,6 +26,10 @@ use crate::ui::{icon_button, Button};
 
 /// 기록에 보여 줄 본문 길이. 그 이상은 화면을 채우기만 한다.
 const LOG_BODY_CHARS: usize = 4000;
+/// 기록 패널에 보여 줄 끝난 작업 수. 끝나지 않은 것은 모두 보인다.
+const CLOSED_TASKS: usize = 5;
+/// 헤더에 넘길 프롬프트 길이. 실제로는 폭에 맞춰 잘린다.
+const PROMPT_CHARS: usize = 160;
 
 fn status_label(lang: Lang, status: PeerStatus) -> &'static str {
     tr(
@@ -62,6 +68,7 @@ pub(super) fn badges(
         .map(|view| {
             let badge = AgentBadge {
                 text: badge_text(lang, &view).into(),
+                prompt: view.last_prompt.as_deref().map(|p| title_line(p, PROMPT_CHARS).into()),
                 color: status_color(theme, view.status),
                 running: view.status != PeerStatus::Disconnected,
                 links: view.links.len(),
@@ -76,6 +83,10 @@ fn badge_text(lang: Lang, view: &PaneView) -> String {
     let mut text = format!("{} · {}", view.name, status_label(lang, view.status));
     if view.queued > 0 {
         text.push_str(&format!(" · ✉ {}", view.queued));
+    }
+    if view.open_tasks > 0 {
+        let n = view.open_tasks.to_string();
+        text.push_str(&format!(" · {}", tr_with(lang, TrKey::TermAgentTasks, &[("n", &n)])));
     }
     text
 }
@@ -112,6 +123,24 @@ enum LinkMenu {
 /// 연계는 켜져 있지만 켜기 전에 연 pane인가. 여기서 띄운 에이전트는 연결되지 않는다.
 pub(super) fn opened_before_linking(server: Option<&AgentLinkServer>, session: &str) -> bool {
     server.is_some_and(|server| !server.has_pane(session))
+}
+
+/// 이 pane에 에이전트가 떠 있는가. 연계 없이 띄운 것은 알 수 없다.
+pub(super) fn agent_running(server: Option<&AgentLinkServer>, session: &str) -> bool {
+    server.is_some_and(|server| {
+        server
+            .views()
+            .iter()
+            .any(|view| view.session == session && view.status != PeerStatus::Disconnected)
+    })
+}
+
+/// 기록 패널에 보여 줄 작업 — 끝나지 않은 것이 먼저, 그 안에서는 최신이 먼저.
+fn visible_tasks(tasks: Vec<Task>) -> Vec<Task> {
+    let (mut open, closed): (Vec<Task>, Vec<Task>) =
+        tasks.into_iter().rev().partition(|task| task.state.is_open());
+    open.extend(closed.into_iter().take(CLOSED_TASKS));
+    open
 }
 
 fn link_menu(server: Option<&AgentLinkServer>, session: &str) -> LinkMenu {
@@ -570,6 +599,47 @@ impl AgentLog {
             .child(button)
     }
 
+    fn render_task(&self, task: &Task, t: &Theme) -> impl IntoElement {
+        let (state, color) = match task.state {
+            TaskState::Requested => (TrKey::AgentTaskRequested, t.text_muted),
+            TaskState::Received => (TrKey::AgentTaskReceived, t.text_muted),
+            TaskState::Working => (TrKey::AgentTaskWorking, t.accent),
+            TaskState::Done => (TrKey::AgentTaskDone, t.success),
+            TaskState::Failed => (TrKey::AgentTaskFailed, t.danger),
+            TaskState::Canceled => (TrKey::AgentTaskCanceled, t.warning),
+        };
+        let mut time = format_clock(task.at);
+        if !task.state.is_open() {
+            time = format!("{time} – {}", format_clock(task.updated_at));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .py(px(3.))
+            .text_size(px(11.))
+            .text_color(t.text_muted)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(64.))
+                    .text_color(color)
+                    .child(tr(self.lang, state)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(t.text)
+                    .child(format!("#{} {}", task.id, task.title)),
+            )
+            .child(div().flex_none().child(format!("{} → {}", task.from, task.to)))
+            .child(div().flex_none().child(time))
+    }
+
     fn render_record(&self, record: &Record, t: &Theme) -> impl IntoElement {
         let (state, color) = match record.state {
             RecordState::Queued => (TrKey::AgentLogQueued, t.text_muted),
@@ -616,9 +686,16 @@ impl Render for AgentLog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let lang = self.lang;
-        let (views, history) = match self.registry.read(cx).agent_broker() {
-            Some(broker) => (broker.server().views(), broker.server().history()),
-            None => (Vec::new(), Vec::new()),
+        let (views, history, tasks) = match self.registry.read(cx).agent_broker() {
+            Some(broker) => {
+                (broker.server().views(), broker.server().history(), broker.server().tasks())
+            }
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        let tasks: Vec<_> =
+            visible_tasks(tasks).iter().map(|task| self.render_task(task, &t)).collect();
+        let heading = |key| {
+            div().pt(px(10.)).pb(px(4.)).text_size(px(11.)).text_color(t.text_muted).child(tr(lang, key))
         };
         // 연결은 양쪽 pane에서 한 번씩 보인다 — 한 번만 그린다.
         let links: Vec<_> = views
@@ -673,14 +750,20 @@ impl Render for AgentLog {
                     ),
             )
             .child(muted(TrKey::AgentLogDesc))
-            .when(links.is_empty(), |el| el.child(muted(TrKey::AgentLogNoLinks)))
-            .children(links)
             .child(
                 div()
+                    // 연결과 작업이 많아도 메시지까지 내려가 볼 수 있게 함께 스크롤한다.
                     .id("agent-log-records")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .when(links.is_empty(), |el| el.child(muted(TrKey::AgentLogNoLinks)))
+                    .children(links.into_iter().map(|link| div().pb(px(6.)).child(link)))
+                    .when(!tasks.is_empty(), |el| {
+                        el.child(heading(TrKey::AgentLogTasks))
+                            .children(tasks)
+                            .child(heading(TrKey::AgentLogMessages))
+                    })
                     .when(records.is_empty(), |el| el.child(muted(TrKey::AgentLogEmpty)))
                     .children(records),
             )
@@ -738,11 +821,49 @@ mod tests {
             name: "pi-1".into(),
             status: PeerStatus::Busy,
             queued: 0,
+            open_tasks: 0,
+            last_prompt: None,
             links: vec![],
         };
         assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중");
         view.queued = 2;
         assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중 · ✉ 2");
+        view.open_tasks = 1;
+        assert_eq!(badge_text(Lang::Ko, &view), "pi-1 · 작업 중 · ✉ 2 · 맡은 일 1");
+    }
+
+    #[test]
+    fn unfinished_tasks_come_first_and_old_finished_ones_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = AgentLinkServer::start(dir.path(), Box::new(|| {})).unwrap();
+        // 연결은 토큰의 주인으로 확인되므로 하나로 여러 요청을 보낼 수 있다.
+        let open = |session: &str, agent: &str| {
+            let token = server.register(session);
+            let mut stream = BufReader::new(UnixStream::connect(server.socket_path()).unwrap());
+            let mut call = move |op: String| {
+                writeln!(stream.get_mut(), r#"{{"v":1,"token":"{token}",{op}}}"#).unwrap();
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                line
+            };
+            call(format!(r#""op":"listen","agent":"{agent}""#));
+            call
+        };
+        let mut a = open("a", "claude");
+        let mut b = open("b", "pi");
+        server.link("a", "b").unwrap();
+        for n in 1..=CLOSED_TASKS + 3 {
+            let sent = a(format!(r#""op":"request","to":"pi-1","title":"t{n}","body":"b""#));
+            assert!(sent.contains("sent"), "{sent}");
+            // 처음 하나만 끝내지 않는다.
+            if n > 1 {
+                let done = b(format!(r#""op":"task","id":{},"state":"done","body":"""#, 2 * n - 2));
+                assert!(done.contains("sent"), "{done}");
+            }
+        }
+        let shown: Vec<String> =
+            visible_tasks(server.tasks()).into_iter().map(|task| task.title).collect();
+        assert_eq!(shown, ["t1", "t8", "t7", "t6", "t5", "t4"]);
     }
 
     #[test]

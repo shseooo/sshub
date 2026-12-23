@@ -41,7 +41,7 @@
             "command": "/bin/sh",
             "args": [
               "-c",
-              "exec \"$SSHUB_CTL\" state busy"
+              "exec \"$SSHUB_CTL\" prompt"
             ],
             "timeout": 5
           }

@@ -11,7 +11,7 @@ pub mod hub;
 pub mod protocol;
 pub mod server;
 
-pub use hub::{LinkView, PaneView, Record, RecordState, LINK_BUDGET};
+pub use hub::{LinkView, PaneView, Record, RecordState, Task, TaskState, LINK_BUDGET};
 pub use protocol::{AgentKind, Op, PeerInfo, PeerStatus, Reply, Request, ServerMessage};
 pub use server::AgentLinkServer;
 

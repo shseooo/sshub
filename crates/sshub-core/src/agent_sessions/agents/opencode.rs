@@ -4,6 +4,7 @@
 //! 남의 DB 형식에 기대지 않으려고 읽지 않는다.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::super::{AgentSession, Env, SessionAgent};
 
@@ -34,8 +35,8 @@ impl SessionAgent for Opencode {
         false
     }
 
-    fn project_dir(&self, _env: &Env, _cwd: &Path) -> Option<PathBuf> {
-        None
+    fn session_files(&self, _env: &Env, _cwd: &Path) -> Vec<(SystemTime, PathBuf)> {
+        Vec::new()
     }
 
     fn parse_session(&self, _path: &Path, _cwd: &Path) -> Option<AgentSession> {

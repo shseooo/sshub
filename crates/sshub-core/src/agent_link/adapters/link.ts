@@ -45,6 +45,8 @@ export function connect(agent: "pi" | "opencode", onMessage: (text: string) => v
   request({ op: "listen", agent });
   return {
     state: (state: State) => request({ op: "state", state }),
+    /** 사용자가 친 말. 한 줄 한도를 넘기면 연결이 끊기므로 잘라 보낸다. */
+    prompt: (text: string) => request({ op: "prompt", text: text.slice(0, 8000) }),
     close: () => {
       request({ op: "state", state: "offline" });
       socket.end();

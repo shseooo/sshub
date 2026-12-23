@@ -43,7 +43,11 @@ export default {
           break;
         case "session.inbox.enqueued":
           // 하위 에이전트에게 준 일도 "user"로 온다.
-          if (data.item.type === "user" && !(await isChild(id))) target = id;
+          if (data.item.type === "user" && !(await isChild(id))) {
+            target = id;
+            // 우리가 넣은 메시지도 여기로 온다. 중계기가 걸러 낸다.
+            link.prompt(data.item.payload?.text ?? "");
+          }
           break;
         case "session.execution.started":
           running.add(id);

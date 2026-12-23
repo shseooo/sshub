@@ -1019,6 +1019,21 @@
     "ko": "새 세션 시작",
     "ja": "新しいセッション"
   },
+  "term.agentNewWorktree": {
+    "en": "New session in a separate worktree",
+    "ko": "별도 worktree에서 새 세션",
+    "ja": "別の worktree で新しいセッション"
+  },
+  "term.agentWorktreeHint": {
+    "en": "from last commit",
+    "ko": "마지막 커밋에서",
+    "ja": "最後のコミットから"
+  },
+  "term.agentRemoveWorktree": {
+    "en": "Remove this worktree and go back",
+    "ko": "이 worktree를 지우고 원래 폴더로",
+    "ja": "この worktree を削除して元のフォルダへ"
+  },
   "term.agentNoSessions": {
     "en": "No sessions in this folder",
     "ko": "이 폴더의 세션 없음",
@@ -1139,6 +1154,31 @@
     "ko": "종료됨",
     "ja": "終了"
   },
+  "term.agentTasks": {
+    "en": "tasks {n}",
+    "ko": "맡은 일 {n}",
+    "ja": "依頼 {n}"
+  },
+  "term.agentPrompts": {
+    "en": "Previous prompts…",
+    "ko": "지난 프롬프트…",
+    "ja": "過去のプロンプト…"
+  },
+  "term.agentPromptsHint": {
+    "en": "Click one to put it back in the input. It is not sent.",
+    "ko": "누르면 입력창에 다시 넣습니다. 보내지는 않습니다.",
+    "ja": "クリックすると入力欄に戻します。送信はしません。"
+  },
+  "term.agentPromptsEnded": {
+    "en": "The agent has ended — you can still copy these.",
+    "ko": "에이전트가 끝나 복사만 할 수 있습니다.",
+    "ja": "エージェントが終了したため、コピーのみできます。"
+  },
+  "term.agentPromptsEmpty": {
+    "en": "Nothing typed yet.",
+    "ko": "아직 입력한 말이 없습니다.",
+    "ja": "まだ入力がありません。"
+  },
   "agentLog.title": {
     "en": "Agent messages",
     "ko": "에이전트 메시지",
@@ -1203,6 +1243,46 @@
     "en": "Close",
     "ko": "닫기",
     "ja": "閉じる"
+  },
+  "agentLog.tasks": {
+    "en": "Tasks",
+    "ko": "맡긴 일",
+    "ja": "依頼した作業"
+  },
+  "agentLog.messages": {
+    "en": "Messages",
+    "ko": "메시지",
+    "ja": "メッセージ"
+  },
+  "agentTask.requested": {
+    "en": "requested",
+    "ko": "요청",
+    "ja": "依頼"
+  },
+  "agentTask.received": {
+    "en": "received",
+    "ko": "접수",
+    "ja": "受領"
+  },
+  "agentTask.working": {
+    "en": "in progress",
+    "ko": "진행 중",
+    "ja": "進行中"
+  },
+  "agentTask.done": {
+    "en": "done",
+    "ko": "완료",
+    "ja": "完了"
+  },
+  "agentTask.failed": {
+    "en": "failed",
+    "ko": "실패",
+    "ja": "失敗"
+  },
+  "agentTask.canceled": {
+    "en": "cut off",
+    "ko": "중단됨",
+    "ja": "中断"
   },
   "settings.agentLink": {
     "en": "Agent linking",

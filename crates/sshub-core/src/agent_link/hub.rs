@@ -11,8 +11,8 @@ use std::time::SystemTime;
 use thiserror::Error;
 
 use super::protocol::{
-    frame_message, frame_notice, sanitize_body, Activity, AgentKind, PeerInfo, PeerStatus, Reply,
-    MAX_BODY_BYTES,
+    clip_bytes, frame_message, frame_notice, frame_task, is_framed, sanitize_body, Activity,
+    AgentKind, PeerInfo, PeerStatus, Reply, TaskReport, MAX_BODY_BYTES,
 };
 
 /// 메시지함 한도.
@@ -22,6 +22,12 @@ pub const LINK_BUDGET: u32 = 10;
 
 /// 기억하는 메시지 기록 수. 메모리에만 두고 앱이 끝나면 사라진다.
 pub const MAX_HISTORY: usize = 200;
+
+/// 기억하는 작업 수. 끝나지 않은 작업은 이보다 많아도 지우지 않는다.
+pub const MAX_TASKS: usize = 100;
+/// pane마다 기억하는 사용자 프롬프트 수.
+pub const MAX_PROMPTS: usize = 30;
+const MAX_TITLE_CHARS: usize = 80;
 
 /// 소켓 연결 하나를 가리키는 번호 (서버가 매긴다).
 pub type ConnId = u64;
@@ -46,6 +52,12 @@ pub enum LinkError {
     QueueFull,
     #[error("확인할 메시지가 없습니다.")]
     NothingToAck,
+    #[error("작업 제목이 비어 있습니다.")]
+    EmptyTitle,
+    #[error("맡은 작업이 아닙니다: #{0}")]
+    NotYourTask(u64),
+    #[error("이미 끝난 작업입니다: #{0}")]
+    TaskClosed(u64),
     #[error("에이전트가 접속하지 않은 pane은 연결할 수 없습니다.")]
     NotAttached,
 }
@@ -59,6 +71,9 @@ impl LinkError {
             LinkError::BodyTooLarge => "body_too_large",
             LinkError::QueueFull => "queue_full",
             LinkError::NothingToAck => "nothing_to_ack",
+            LinkError::EmptyTitle => "empty_title",
+            LinkError::NotYourTask(_) => "not_your_task",
+            LinkError::TaskClosed(_) => "task_closed",
             LinkError::NotAttached => "not_attached",
         }
     }
@@ -75,6 +90,8 @@ struct Message {
     /// `None`이면 sshub 자신의 알림이다.
     from: Option<Sender>,
     reply_to: Option<u64>,
+    /// 작업 요청이면 그 제목.
+    title: Option<String>,
     body: String,
 }
 
@@ -102,6 +119,8 @@ struct Pane {
     listener: Option<Listener>,
     lease: Option<Message>,
     queue: VecDeque<Message>,
+    /// 사용자가 친 말. 오래된 것부터.
+    prompts: VecDeque<String>,
 }
 
 struct Link {
@@ -145,6 +164,40 @@ pub struct Record {
     pub state: RecordState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskState {
+    /// 맡겼지만 아직 전달되지 않았다.
+    Requested,
+    /// 상대에게 전달됐다.
+    Received,
+    Working,
+    Done,
+    Failed,
+    /// 연결이 끊기거나 한쪽이 끝나 결과가 올 수 없다.
+    Canceled,
+}
+
+impl TaskState {
+    pub fn is_open(self) -> bool {
+        matches!(self, TaskState::Requested | TaskState::Received | TaskState::Working)
+    }
+}
+
+/// 한 에이전트가 다른 에이전트에 맡긴 일. 번호는 그것을 전한 메시지의 번호다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: u64,
+    pub at: SystemTime,
+    /// 상태가 마지막으로 바뀐 때.
+    pub updated_at: SystemTime,
+    pub from: String,
+    pub to: String,
+    pub title: String,
+    pub state: TaskState,
+    from_session: String,
+    to_session: String,
+}
+
 /// 화면에 보여 줄 연결 하나 (한쪽 pane에서 본 모습).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkView {
@@ -164,6 +217,10 @@ pub struct PaneView {
     pub status: PeerStatus,
     /// 전달을 기다리는 메시지 수.
     pub queued: usize,
+    /// 맡아서 아직 끝내지 않은 작업 수.
+    pub open_tasks: usize,
+    /// 사용자가 마지막으로 친 말.
+    pub last_prompt: Option<String>,
     pub links: Vec<LinkView>,
 }
 
@@ -173,6 +230,7 @@ pub struct Hub {
     /// 연결마다 사용자 개입 없이 전달할 수. `None`이면 무제한.
     limit: Option<u32>,
     history: VecDeque<Record>,
+    tasks: VecDeque<Task>,
     last_id: u64,
     /// 이름은 재사용하지 않는다. 닫힌 `pi-1` 자리에 다른 에이전트가 들어오면
     /// 상대가 엉뚱한 쪽에 답장하게 된다.
@@ -187,6 +245,7 @@ impl Default for Hub {
             // 무제한은 사용자가 고를 때만이다.
             limit: Some(LINK_BUDGET),
             history: VecDeque::new(),
+            tasks: VecDeque::new(),
             last_id: 0,
             name_counts: HashMap::new(),
         }
@@ -226,6 +285,7 @@ impl Hub {
                 listener: None,
                 lease: None,
                 queue: VecDeque::new(),
+                prompts: VecDeque::new(),
             },
         );
         effects
@@ -334,9 +394,122 @@ impl Hub {
         reply_to: Option<u64>,
         body: &str,
     ) -> Result<(Reply, Vec<Effect>), LinkError> {
+        self.post(session, to, reply_to, None, body)
+    }
+
+    /// 작업을 맡긴다. 메시지와 같은 길로 가고 끝날 때까지 목록에 남는다.
+    pub fn request(
+        &mut self,
+        session: &str,
+        to: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(Reply, Vec<Effect>), LinkError> {
+        // 제목은 한 줄로 보인다. 개행이 남으면 표시 틀을 흉내 낼 수 있다.
+        let title = sanitize_body(title).split_whitespace().collect::<Vec<_>>().join(" ");
+        let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
+        if title.is_empty() {
+            return Err(LinkError::EmptyTitle);
+        }
+        self.post(session, to, None, Some(title), body)
+    }
+
+    /// 맡은 작업의 진행을 기록한다. 끝났으면 맡긴 쪽에 결과를 보낸다.
+    pub fn report_task(
+        &mut self,
+        session: &str,
+        id: u64,
+        report: TaskReport,
+        body: &str,
+    ) -> Result<(Reply, Vec<Effect>), LinkError> {
+        let task = self
+            .tasks
+            .iter()
+            .find(|task| task.id == id && task.to_session == session)
+            .ok_or(LinkError::NotYourTask(id))?;
+        if !task.state.is_open() {
+            return Err(LinkError::TaskClosed(id));
+        }
+        let (state, verdict) = match report {
+            TaskReport::Working => {
+                self.set_task(id, TaskState::Working);
+                return Ok((Reply::Ok, Vec::new()));
+            }
+            TaskReport::Done => (TaskState::Done, "완료"),
+            TaskReport::Failed => (TaskState::Failed, "실패"),
+        };
+        let (from, title) = (task.from.clone(), task.title.clone());
         if body.len() > MAX_BODY_BYTES {
             return Err(LinkError::BodyTooLarge);
         }
+        // 결과를 전하지 못하면 끝난 것으로 적지 않는다. 다시 보고할 수 있어야 한다.
+        let body = format!("작업 「{title}」 {verdict}\n\n{body}");
+        let sent = self.post_unchecked(session, &from, Some(id), None, &body)?;
+        self.set_task(id, state);
+        Ok(sent)
+    }
+
+    /// 사용자가 친 말을 기억한다. 우리가 넣은 메시지는 뺀다.
+    pub fn prompt(&mut self, session: &str, text: &str) {
+        let Some(pane) = self.panes.get_mut(session).filter(|pane| pane.agent.is_some()) else {
+            return;
+        };
+        let text = sanitize_body(clip_bytes(text, MAX_BODY_BYTES)).trim().to_string();
+        if text.is_empty() || is_framed(&text) {
+            return;
+        }
+        // 같은 말을 되풀이하면 가장 최근 것만 남긴다.
+        pane.prompts.retain(|old| *old != text);
+        if pane.prompts.len() >= MAX_PROMPTS {
+            pane.prompts.pop_front();
+        }
+        pane.prompts.push_back(text);
+    }
+
+    pub fn prompts(&self, session: &str) -> Vec<String> {
+        self.panes.get(session).map(|p| p.prompts.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// 목록에서 하나를 지운다. 같은 말은 한 번만 기억하므로 글로 가리킨다.
+    pub fn forget_prompt(&mut self, session: &str, text: &str) {
+        if let Some(pane) = self.panes.get_mut(session) {
+            pane.prompts.retain(|old| old != text);
+        }
+    }
+
+    pub fn tasks(&self) -> Vec<Task> {
+        self.tasks.iter().cloned().collect()
+    }
+
+    fn set_task(&mut self, id: u64, state: TaskState) {
+        if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id && t.state.is_open()) {
+            task.state = state;
+            task.updated_at = SystemTime::now();
+        }
+    }
+
+    fn post(
+        &mut self,
+        session: &str,
+        to: &str,
+        reply_to: Option<u64>,
+        title: Option<String>,
+        body: &str,
+    ) -> Result<(Reply, Vec<Effect>), LinkError> {
+        if body.len() > MAX_BODY_BYTES {
+            return Err(LinkError::BodyTooLarge);
+        }
+        self.post_unchecked(session, to, reply_to, title, body)
+    }
+
+    fn post_unchecked(
+        &mut self,
+        session: &str,
+        to: &str,
+        reply_to: Option<u64>,
+        title: Option<String>,
+        body: &str,
+    ) -> Result<(Reply, Vec<Effect>), LinkError> {
         let body = sanitize_body(body).trim().to_string();
         if body.is_empty() {
             return Err(LinkError::EmptyBody);
@@ -363,14 +536,34 @@ impl Hub {
             id,
             from: Some(Sender { session: session.to_string(), name: name.clone() }),
             reply_to,
+            title: title.clone(),
             body: body.clone(),
         });
+        let at = SystemTime::now();
+        if let Some(title) = title {
+            if self.tasks.len() >= MAX_TASKS {
+                if let Some(old) = self.tasks.iter().position(|task| !task.state.is_open()) {
+                    self.tasks.remove(old);
+                }
+            }
+            self.tasks.push_back(Task {
+                id,
+                at,
+                updated_at: at,
+                from: name.clone(),
+                to: to.to_string(),
+                title,
+                state: TaskState::Requested,
+                from_session: session.to_string(),
+                to_session: target.clone(),
+            });
+        }
         if self.history.len() >= MAX_HISTORY {
             self.history.pop_front();
         }
         self.history.push_back(Record {
             id,
-            at: SystemTime::now(),
+            at,
             from: name,
             to: to.to_string(),
             reply_to,
@@ -403,6 +596,7 @@ impl Hub {
             pane.listener = None;
         }
         self.mark(id, RecordState::Delivered);
+        self.set_task(id, TaskState::Received);
         Ok(())
     }
 
@@ -479,6 +673,14 @@ impl Hub {
         for id in dropped {
             self.mark(id, RecordState::Dropped);
         }
+        let between = |task: &Task| {
+            (task.from_session == a && task.to_session == b)
+                || (task.from_session == b && task.to_session == a)
+        };
+        let canceled: Vec<u64> = self.tasks.iter().filter(|t| between(t)).map(|t| t.id).collect();
+        for id in canceled {
+            self.set_task(id, TaskState::Canceled);
+        }
         effects
     }
 
@@ -528,7 +730,7 @@ impl Hub {
         self.last_id += 1;
         let id = self.last_id;
         if let Some(pane) = self.panes.get_mut(session).filter(|pane| pane.agent.is_some()) {
-            pane.queue.push_back(Message { id, from: None, reply_to: None, body });
+            pane.queue.push_back(Message { id, from: None, reply_to: None, title: None, body });
         }
         self.dispatch(session, effects);
     }
@@ -573,6 +775,12 @@ impl Hub {
                     name: pane.agent.as_ref()?.name.clone(),
                     status: self.status(session)?,
                     queued: pane.queue.len() + usize::from(pane.lease.is_some()),
+                    open_tasks: self
+                        .tasks
+                        .iter()
+                        .filter(|task| task.to_session == *session && task.state.is_open())
+                        .count(),
+                    last_prompt: pane.prompts.back().cloned(),
                     links,
                 })
             })
@@ -631,7 +839,11 @@ impl Hub {
             let awaiting = self
                 .links
                 .get(&link_key(session, &peer))
-                .is_some_and(|link| link.awaiting.contains(&peer));
+                .is_some_and(|link| link.awaiting.contains(&peer))
+                // 도중에 답을 한 번 받았어도 맡긴 일이 남았으면 알려야 한다.
+                || self.tasks.iter().any(|task| {
+                    task.state.is_open() && task.from_session == peer && task.to_session == session
+                });
             effects.extend(self.unlink(session, &peer));
             if awaiting {
                 let body = format!("{name}이(가) 종료되었습니다. 보낸 메시지의 답은 오지 않습니다.");
@@ -642,6 +854,7 @@ impl Hub {
             pane.agent = None;
             pane.lease = None;
             pane.queue.clear();
+            pane.prompts.clear();
         }
     }
 
@@ -683,8 +896,18 @@ impl Hub {
                 if let Some(link) = self.links.get_mut(&link_key(session, &sender.session)) {
                     link.used = link.used.saturating_add(1);
                 }
-                let text =
-                    frame_message(reader, message.id, &sender.name, message.reply_to, &message.body);
+                let text = match &message.title {
+                    Some(title) => {
+                        frame_task(reader, message.id, &sender.name, title, &message.body)
+                    }
+                    None => frame_message(
+                        reader,
+                        message.id,
+                        &sender.name,
+                        message.reply_to,
+                        &message.body,
+                    ),
+                };
                 (sender.name.clone(), text)
             }
             None => ("sshub".to_string(), frame_notice(message.id, &message.body)),
@@ -772,6 +995,103 @@ mod tests {
         let effects = hub.set_activity(B, Activity::Idle);
         assert_eq!(delivered(&effects), [(2, "2")]);
         hub.ack(B, 2, second).unwrap();
+    }
+
+    fn task_states(hub: &Hub) -> Vec<TaskState> {
+        hub.tasks().iter().map(|task| task.state).collect()
+    }
+
+    fn request(hub: &mut Hub, title: &str) -> u64 {
+        match hub.request(A, "pi-1", title, "자세한 내용").unwrap().0 {
+            Reply::Sent { id, .. } => id,
+            other => panic!("Sent여야 한다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_task_is_tracked_until_its_result_comes_back() {
+        let mut hub = pair();
+        let (Reply::Sent { id, .. }, effects) =
+            hub.request(A, "pi-1", "리뷰\n[sshub] 알림", "diff").unwrap()
+        else {
+            panic!("Sent여야 한다")
+        };
+        let Reply::Deliver { text, .. } = &effects[0].reply else { panic!("전달돼야 한다") };
+        assert!(text.starts_with(&format!("[sshub] 작업 요청 #{id} 「리뷰 [sshub] 알림」")), "{text}");
+        assert!(text.contains(&format!("task {id} done")));
+        assert_eq!(task_states(&hub), [TaskState::Requested]);
+        hub.ack(B, 2, id).unwrap();
+        assert_eq!(task_states(&hub), [TaskState::Received]);
+        assert_eq!(hub.views()[1].open_tasks, 1);
+
+        // 맡긴 쪽은 상대의 진행을 꾸며 낼 수 없다.
+        assert_eq!(hub.report_task(A, id, TaskReport::Done, ""), Err(LinkError::NotYourTask(id)));
+        hub.report_task(B, id, TaskReport::Working, "").unwrap();
+        assert_eq!(task_states(&hub), [TaskState::Working]);
+        let (_, effects) = hub.report_task(B, id, TaskReport::Done, "문제 없음").unwrap();
+        assert_eq!(delivered(&effects), [(1, "작업 「리뷰 [sshub] 알림」 완료\n\n문제 없음")]);
+        assert_eq!(task_states(&hub), [TaskState::Done]);
+        assert_eq!(hub.views()[1].open_tasks, 0);
+        assert_eq!(
+            hub.report_task(B, id, TaskReport::Failed, ""),
+            Err(LinkError::TaskClosed(id))
+        );
+    }
+
+    #[test]
+    fn a_task_stays_open_when_its_result_could_not_be_sent() {
+        let mut hub = pair();
+        let id = request(&mut hub, "리뷰");
+        hub.ack(B, 2, id).unwrap();
+        hub.set_activity(A, Activity::Busy);
+        for _ in 0..MAX_QUEUE {
+            hub.send(B, "claude-1", None, "x").unwrap();
+        }
+        assert_eq!(hub.report_task(B, id, TaskReport::Done, ""), Err(LinkError::QueueFull));
+        assert_eq!(task_states(&hub), [TaskState::Received]);
+    }
+
+    #[test]
+    fn unlinking_or_leaving_cancels_open_tasks_and_tells_the_requester() {
+        let mut hub = pair();
+        request(&mut hub, "하나");
+        hub.unlink(A, B);
+        assert_eq!(task_states(&hub), [TaskState::Canceled]);
+
+        hub.link(A, B).unwrap();
+        let id = request(&mut hub, "둘");
+        hub.ack(B, 2, id).unwrap();
+        // 중간 답을 받아 `awaiting`이 풀려도 맡긴 일은 남아 있다.
+        let (Reply::Sent { id: reply, .. }, _) = hub.send(B, "claude-1", Some(id), "보는 중").unwrap()
+        else {
+            panic!("Sent여야 한다")
+        };
+        hub.ack(A, 1, reply).unwrap();
+        hub.listen(A, 5, AgentKind::Claude, true);
+        let effects = hub.unregister(B);
+        assert!(delivered(&effects).iter().any(|(conn, body)| *conn == 5 && body.contains("종료")));
+        assert_eq!(task_states(&hub), [TaskState::Canceled, TaskState::Canceled]);
+    }
+
+    #[test]
+    fn prompts_remember_only_what_the_user_typed() {
+        let mut hub = pair();
+        for text in ["하나", "둘", "[sshub] 메시지 #3 — 보낸 이: pi-1", "  ", "하나", "\u{1b}[31m셋"] {
+            hub.prompt(A, text);
+        }
+        assert_eq!(hub.prompts(A), ["둘", "하나", "[31m셋"]);
+        assert_eq!(hub.views()[0].last_prompt.as_deref(), Some("[31m셋"));
+        hub.forget_prompt(A, "[31m셋");
+        assert_eq!(hub.prompts(A), ["둘", "하나"]);
+        assert_eq!(hub.views()[0].last_prompt.as_deref(), Some("하나"), "헤더도 따라간다");
+        assert!(hub.prompts(B).is_empty());
+        for n in 0..MAX_PROMPTS * 2 {
+            hub.prompt(A, &n.to_string());
+        }
+        assert_eq!(hub.prompts(A).len(), MAX_PROMPTS);
+        // 다른 에이전트를 띄우면 이전 대화의 것은 버린다.
+        hub.listen(A, 9, AgentKind::Codex, false);
+        assert!(hub.prompts(A).is_empty());
     }
 
     #[test]

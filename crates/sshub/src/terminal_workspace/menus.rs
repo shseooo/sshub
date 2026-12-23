@@ -9,6 +9,7 @@
 use gpui::{App, AppContext as _, Context, DismissEvent, Pixels, Point, SharedString, Window};
 use sshub_core::agent_sessions::{self, AgentGroup};
 use sshub_core::favorite_paths;
+use sshub_core::git_worktree::{worktree_name, Checkout};
 use sshub_splits::{leaves, SessionId, SplitDirection, TabId};
 
 use super::TerminalWorkspace;
@@ -54,6 +55,7 @@ impl TerminalWorkspace {
                 if this.confirm.is_none()
                     && this.agent_log.is_none()
                     && this.agent_links.is_none()
+                    && this.prompts.is_none()
                     && this.layouts.is_none()
                 {
                     this.focus_active_pane(window, cx);
@@ -95,6 +97,7 @@ impl TerminalWorkspace {
             .find(|l| l.session_id == session)
             .is_some_and(|l| l.server_id.is_none());
 
+        let has_prompts = !self.prompts_of(&session, cx).is_empty();
         let items = vec![
             {
                 let this = this.clone();
@@ -165,6 +168,15 @@ impl TerminalWorkspace {
                     .ok();
                 })
                 .disabled(!local)
+            },
+            {
+                let this = this.clone();
+                let session = session.clone();
+                ContextMenuItem::entry(tr(lang, TrKey::TermAgentPrompts), move |window, cx| {
+                    this.update(cx, |this, cx| this.open_prompts(session.clone(), at, window, cx))
+                        .ok();
+                })
+                .disabled(!has_prompts)
             },
             {
                 let this = this.clone();
@@ -298,13 +310,16 @@ impl TerminalWorkspace {
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
-            let groups = cx
+            let (groups, checkout) = cx
                 .background_spawn(async move {
-                    agent_sessions::list_all(&env, &cwd, AGENT_SESSIONS_PER_AGENT, only)
+                    (
+                        agent_sessions::list_all(&env, &cwd, AGENT_SESSIONS_PER_AGENT, only),
+                        Checkout::find(&cwd),
+                    )
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.show_agent_sessions_menu(session, at, groups, window, cx)
+                this.show_agent_sessions_menu(session, at, groups, checkout, window, cx)
             })
             .ok();
         })
@@ -316,6 +331,7 @@ impl TerminalWorkspace {
         session: SessionId,
         at: Point<Pixels>,
         groups: Vec<AgentGroup>,
+        checkout: Option<Checkout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -351,6 +367,9 @@ impl TerminalWorkspace {
             // 에이전트 이름은 헤더 — 고를 수 없는 항목으로 둔다.
             items.push(ContextMenuItem::entry(group.display_name, |_, _| {}).disabled(true));
             let command = launch(group.agent, group.new_session_command, cx);
+            let in_worktree = checkout
+                .as_ref()
+                .and_then(|c| c.start_command(&worktree_name(group.agent), &command));
             let (target, pane) = (this.clone(), session.clone());
             items.push(ContextMenuItem::entry(
                 tr(lang, TrKey::TermAgentNewSession),
@@ -358,6 +377,19 @@ impl TerminalWorkspace {
                     Self::run_in_pane(&target, &pane, &command, cx);
                 },
             ));
+            if let Some(command) = in_worktree {
+                let (target, pane) = (this.clone(), session.clone());
+                items.push(
+                    ContextMenuItem::entry(
+                        tr(lang, TrKey::TermAgentNewWorktree),
+                        move |_window, cx| {
+                            Self::run_in_pane(&target, &pane, &command, cx);
+                        },
+                    )
+                    // 커밋하지 않은 변경은 따라가지 않는다.
+                    .hint(Some(tr(lang, TrKey::TermAgentWorktreeHint).into())),
+                );
+            }
             // 목록을 못 읽는 에이전트에 "세션 없음"이라고 하면 거짓말이 된다.
             if group.lists_sessions && group.sessions.is_empty() {
                 items.push(
@@ -379,6 +411,18 @@ impl TerminalWorkspace {
                     .hint(Some(SharedString::from(agent_sessions::format_updated(s.updated_at)))),
                 );
             }
+        }
+        // 에이전트가 떠 있으면 명령이 그 입력창에 들어간다.
+        let running = super::agents::agent_running(server, session.as_str());
+        if let Some(command) =
+            checkout.as_ref().filter(|_| !running).and_then(Checkout::remove_command)
+        {
+            let (this, session) = (this.clone(), session.clone());
+            items.push(ContextMenuItem::separator());
+            items.push(ContextMenuItem::entry(
+                tr(lang, TrKey::TermAgentRemoveWorktree),
+                move |_window, cx| Self::run_in_pane(&this, &session, &command, cx),
+            ));
         }
         self.open_menu(at, items, window, cx);
     }

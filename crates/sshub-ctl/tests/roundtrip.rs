@@ -6,7 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use sshub_core::agent_link::{AgentLinkServer, ENV_SOCK, ENV_TOKEN};
+use sshub_core::agent_link::{AgentLinkServer, PeerStatus, TaskState, ENV_SOCK, ENV_TOKEN};
 
 struct Pane<'a> {
     server: &'a AgentLinkServer,
@@ -203,4 +203,74 @@ fn a_waiting_hook_does_not_outlive_its_agent() {
     agent.kill().unwrap();
     agent.wait().unwrap();
     status(PeerStatus::Disconnected);
+}
+
+#[test]
+fn a_task_is_requested_worked_on_and_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = AgentLinkServer::start(dir.path(), Box::new(|| {})).unwrap();
+    let claude = Pane::new(&server, "a", "claude");
+    let pi = Pane::new(&server, "b", "pi");
+    let claude_wait = claude.attach();
+    let pi_wait = pi.attach();
+    server.link("a", "b").unwrap();
+
+    let asked = claude.run(&["request", "pi-1", "테스트 돌리기"], b"cargo test");
+    assert!(asked.status.success(), "{}", stderr(&asked));
+    let text = stderr(&finish(pi_wait));
+    assert!(text.contains("작업 요청 #1 「테스트 돌리기」") && text.contains("task 1 done"), "{text}");
+
+    assert!(pi.run(&["task", "1", "working"], b"").status.success());
+    assert_eq!(server.tasks()[0].state, TaskState::Working);
+    assert!(!claude.run(&["task", "1", "done"], b"").status.success(), "맡은 쪽만 끝낼 수 있다");
+    assert!(pi.run(&["task", "1", "done"], "모두 통과".as_bytes()).status.success());
+    assert_eq!(server.tasks()[0].state, TaskState::Done);
+    let text = stderr(&finish(claude_wait));
+    assert!(text.contains("완료") && text.contains("모두 통과"), "{text}");
+}
+
+#[test]
+fn the_prompt_hook_marks_the_agent_busy_and_records_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = AgentLinkServer::start(dir.path(), Box::new(|| {})).unwrap();
+    let claude = Pane::new(&server, "a", "claude");
+    let wait = claude.attach();
+    let hook = |input: &str| {
+        let out = claude.run(&["prompt"], input.as_bytes());
+        // 훅의 출력은 대화에 섞여 들어간다.
+        assert!(out.status.success() && out.stdout.is_empty(), "{}", stderr(&out));
+    };
+    hook(r#"{"hook_event_name":"UserPromptSubmit","prompt":"테스트를 고쳐 줘"}"#);
+    assert_eq!(finish(wait).status.code(), Some(0));
+    assert_eq!(server.prompts("a"), ["테스트를 고쳐 줘"]);
+    hook("깨진 입력");
+    assert_eq!(server.views()[0].status, PeerStatus::Busy);
+}
+
+/// Claude Code는 깨어날 때와 백그라운드 작업이 끝날 때도 `UserPromptSubmit`을 부른다.
+#[test]
+fn only_what_the_user_typed_is_recorded_as_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = AgentLinkServer::start(dir.path(), Box::new(|| {})).unwrap();
+    let claude = Pane::new(&server, "a", "claude");
+    let wait = claude.attach();
+    let hook = |prompt: &str| {
+        let input = serde_json::json!({ "prompt": prompt }).to_string();
+        assert!(claude.run(&["prompt"], input.as_bytes()).status.success());
+    };
+    hook(
+        "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n\
+         <system-reminder>\nStop hook blocking error from command \"SessionStart:startup\": \
+         [sshub] 메시지 #1 — 보낸 이: codex-1\n---\n안녕!\n</system-reminder>",
+    );
+    assert_eq!(finish(wait).status.code(), Some(0), "깨어난 것도 바쁜 것이다");
+    hook("<cross-session-message from=\"x\">다른 세션</cross-session-message>");
+    assert!(server.prompts("a").is_empty(), "{:?}", server.prompts("a"));
+
+    hook("<div>가 왜 안 닫혀?");
+    hook("이 로그 봐 줘\n<pasted_content id=\"69a0\">\n<task-notification>\n오류\n</pasted_content id=\"69a0\">\n고쳐 줘");
+    assert_eq!(
+        server.prompts("a"),
+        ["<div>가 왜 안 닫혀?", "이 로그 봐 줘\n<task-notification>\n오류\n고쳐 줘"]
+    );
 }

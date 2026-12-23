@@ -4,28 +4,38 @@
 //! 종료 코드에 뜻이 있다. Claude Code의 `asyncRewake` 훅은 **2로 끝나면** stderr
 //! 내용으로 세션을 깨우므로, 2는 `wait`가 메시지를 받았을 때만 쓴다.
 
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
+mod client;
+mod codex;
+mod mcp;
+mod ws;
+
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use sshub_core::agent_link::protocol::{Activity, MAX_BODY_BYTES, PROTOCOL_VERSION};
-use sshub_core::agent_link::{
-    AgentKind, Op, Reply, Request, ServerMessage, ENV_SOCK, ENV_TOKEN,
-};
+use client::{unexpected, Client, ConnectError};
+use sshub_core::agent_link::protocol::{clip_bytes, Activity, TaskReport, MAX_BODY_BYTES};
+use sshub_core::agent_link::{AgentKind, Op, Reply};
 
 const USAGE: &str = "\
 사용법:
   sshub-ctl peers                       연결된 상대 목록
   sshub-ctl send <상대> [--reply-to N]  메시지 보내기 (본문은 stdin)
+  sshub-ctl request <상대> <제목>       작업 맡기기 (자세한 내용은 stdin)
+  sshub-ctl task <번호> working         맡은 작업을 시작했다고 알림
+  sshub-ctl task <번호> done|failed     맡은 작업을 끝냄 (결과는 stdin, 맡긴 쪽에 전달)
   sshub-ctl wait --agent <종류>         메시지 하나를 기다림 (훅용, 받으면 종료 코드 2)
   sshub-ctl state <상태>                상태 보고 (훅용)
+  sshub-ctl prompt                      사용자 입력 보고 (훅용, stdin은 훅의 JSON)
+  sshub-ctl codex [인자…]               Codex를 연계해서 띄움
+  sshub-ctl mcp                         Codex용 MCP 서버
 
-종류: claude, pi, opencode
+종류: claude, pi, opencode, codex
 상태: idle, busy, interrupted, offline";
 
 const RECEIVED: u8 = 2;
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// 훅 입력의 한도. 프롬프트에 붙여 넣은 글까지 들어온다.
+const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 const PARENT_CHECK: Duration = Duration::from_millis(500);
 
 enum Command {
@@ -34,12 +44,23 @@ enum Command {
     Send { to: String, reply_to: Option<u64> },
     Wait(AgentKind),
     State(Activity),
+    Request { to: String, title: String },
+    Task { id: u64, state: TaskReport },
+    Prompt,
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match parse(&args).ok_or_else(|| USAGE.to_string()).and_then(run) {
+    let done = match &args[..] {
+        ["codex", rest @ ..] => codex::launch(rest),
+        ["mcp"] => {
+            mcp::serve();
+            Ok(ExitCode::SUCCESS)
+        }
+        args => parse(args).ok_or_else(|| USAGE.to_string()).and_then(run),
+    };
+    match done {
         Ok(code) => code,
         Err(message) => {
             let _ = writeln!(io::stderr(), "{message}");
@@ -57,6 +78,13 @@ fn parse(args: &[&str]) -> Option<Command> {
             Command::Send { to: to.to_string(), reply_to: Some(id.parse().ok()?) }
         }
         ["wait", "--agent", kind] => Command::Wait(AgentKind::parse(kind)?),
+        ["request", to, title] if !to.starts_with('-') => {
+            Command::Request { to: to.to_string(), title: title.to_string() }
+        }
+        ["task", id, state] => {
+            Command::Task { id: id.parse().ok()?, state: TaskReport::parse(state)? }
+        }
+        ["prompt"] => Command::Prompt,
         ["state", "idle"] => Command::State(Activity::Idle),
         ["state", "busy"] => Command::State(Activity::Busy),
         ["state", "interrupted"] => Command::State(Activity::Interrupted),
@@ -72,36 +100,53 @@ fn run(command: Command) -> Result<ExitCode, String> {
     }
     // 훅은 연계가 꺼져 있거나 sshub가 끝난 뒤에도 불린다. 그때마다 에이전트
     // 화면에 오류를 띄우면 안 되므로 조용히 끝낸다.
-    let hook = matches!(command, Command::Wait(_) | Command::State(_));
-    let client = match Client::connect() {
+    let hook = matches!(command, Command::Wait(_) | Command::State(_) | Command::Prompt);
+    let mut client = match Client::connect() {
         Ok(client) => client,
         Err(ConnectError::Unavailable(_)) if hook => return Ok(ExitCode::SUCCESS),
-        Err(ConnectError::Unavailable(m) | ConnectError::Failed(m)) => return Err(m),
+        Err(error) => return Err(error.into_message()),
     };
-    match command {
+    let op = match command {
         Command::Help => unreachable!("위에서 처리했다"),
-        Command::Peers => peers(client),
-        Command::Send { to, reply_to } => send(client, to, reply_to),
-        Command::Wait(agent) => wait(client, agent),
-        Command::State(state) => client.call(Op::State { state }).map(|_| ExitCode::SUCCESS),
-    }
-}
-
-fn peers(client: Client) -> Result<ExitCode, String> {
-    let Reply::Peers { me, peers } = client.call(Op::Peers)? else { return Err(unexpected()) };
-    if let Some(me) = me {
-        println!("나: {me}");
-    }
-    if peers.is_empty() {
-        println!("연결된 상대가 없습니다. 연결은 사용자가 sshub에서 맺습니다.");
-    }
-    for peer in peers {
-        println!("{}\t{}", peer.name, peer.status.as_str());
-    }
+        Command::Wait(agent) => return wait(client, agent),
+        Command::State(state) => return client.call(Op::State { state }).map(|_| ExitCode::SUCCESS),
+        Command::Prompt => return prompt(client),
+        Command::Peers => Op::Peers,
+        Command::Send { to, reply_to } => Op::Send { to, reply_to, body: body()? },
+        Command::Request { to, title } => Op::Request { to, title, body: body()? },
+        Command::Task { id, state: TaskReport::Working } => {
+            Op::Task { id, state: TaskReport::Working, body: String::new() }
+        }
+        Command::Task { id, state } => Op::Task { id, state, body: body()? },
+    };
+    println!("{}", describe(client.call(op)?)?);
     Ok(ExitCode::SUCCESS)
 }
 
-fn send(client: Client, to: String, reply_to: Option<u64>) -> Result<ExitCode, String> {
+/// 응답을 에이전트가 읽을 글로 바꾼다.
+fn describe(reply: Reply) -> Result<String, String> {
+    Ok(match reply {
+        Reply::Ok => "기록했습니다.".to_string(),
+        Reply::Sent { id, held: true } => format!(
+            "#{id} 대기 중: 자동 전달 한도에 닿았습니다. 사용자가 sshub에서 재개해야 전달됩니다."
+        ),
+        Reply::Sent { id, held: false } => {
+            format!("#{id} 보냄. 답은 나중에 새 메시지로 옵니다. 기다리지 말고 할 일을 마치세요.")
+        }
+        Reply::Peers { me, peers } => {
+            let mut lines: Vec<String> = me.map(|me| format!("나: {me}")).into_iter().collect();
+            if peers.is_empty() {
+                lines.push("연결된 상대가 없습니다. 연결은 사용자가 sshub에서 맺습니다.".to_string());
+            }
+            lines.extend(peers.iter().map(|p| format!("{}\t{}", p.name, p.status.as_str())));
+            lines.join("\n")
+        }
+        _ => return Err(unexpected()),
+    })
+}
+
+/// stdin에서 본문을 읽는다.
+fn body() -> Result<String, String> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -114,17 +159,42 @@ fn send(client: Client, to: String, reply_to: Option<u64>) -> Result<ExitCode, S
             "본문이 너무 큽니다(최대 {MAX_BODY_BYTES}바이트). 파일에 저장하고 경로를 보내세요."
         ));
     }
-    let body = String::from_utf8(bytes).map_err(|_| "본문이 UTF-8이 아닙니다.".to_string())?;
+    String::from_utf8(bytes).map_err(|_| "본문이 UTF-8이 아닙니다.".to_string())
+}
 
-    let Reply::Sent { id, held } = client.call(Op::Send { to: to.clone(), reply_to, body })? else {
-        return Err(unexpected());
-    };
-    if held {
-        println!("#{id} 대기 중: 자동 전달 한도에 닿았습니다. 사용자가 sshub에서 재개해야 전달됩니다.");
-    } else {
-        println!("#{id} 보냄. 답은 나중에 새 메시지로 옵니다. 기다리지 말고 할 일을 마치세요.");
+/// Claude의 `UserPromptSubmit` 훅. 바빠졌다는 보고가 본래 일이고, 친 말은 보여
+/// 주기만 하는 것이라 읽지 못해도 넘어간다.
+fn prompt(mut client: Client) -> Result<ExitCode, String> {
+    client.call(Op::State { state: Activity::Busy })?;
+    let mut input = Vec::new();
+    let _ = io::stdin().lock().take(MAX_HOOK_BYTES).read_to_end(&mut input);
+    let input: serde_json::Value = serde_json::from_slice(&input).unwrap_or_default();
+    if let Some(text) = input["prompt"].as_str().and_then(typed_text) {
+        client.call(Op::Prompt { text: clip_bytes(&text, MAX_BODY_BYTES).to_string() })?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// 훅이 준 글에서 사용자가 친 것만 남긴다. Claude Code가 스스로 넣은 글이면 `None`.
+///
+/// 훅 입력에는 출처가 없어 글의 첫머리로 가린다. 사용자가 이런 글을 붙여넣으면
+/// `<pasted_content …>` 줄이 앞에 오므로 여기 걸리지 않는다.
+fn typed_text(prompt: &str) -> Option<String> {
+    const INJECTED: [&str; 5] = [
+        "<task-notification",
+        "<system-reminder",
+        "<cross-session-message",
+        "<teammate-message",
+        "<channel ",
+    ];
+    if INJECTED.iter().any(|tag| prompt.trim_start().starts_with(tag)) {
+        return None;
+    }
+    let marker = |line: &str| {
+        (line.starts_with("<pasted_content id=") || line.starts_with("</pasted_content id="))
+            && line.ends_with('>')
+    };
+    Some(prompt.lines().filter(|line| !marker(line.trim())).collect::<Vec<_>>().join("\n"))
 }
 
 fn wait(mut client: Client, agent: AgentKind) -> Result<ExitCode, String> {
@@ -171,80 +241,4 @@ fn exit_with_parent() {
             std::process::exit(0);
         }
     });
-}
-
-fn unexpected() -> String {
-    "sshub의 응답을 이해하지 못했습니다. sshub와 sshub-ctl의 버전이 다를 수 있습니다.".to_string()
-}
-
-enum ConnectError {
-    /// 중계기가 없다 (연계가 꺼졌거나, sshub 밖이거나, 앱이 끝났다).
-    Unavailable(String),
-    Failed(String),
-}
-
-struct Client {
-    reader: BufReader<UnixStream>,
-    token: String,
-}
-
-impl Client {
-    fn connect() -> Result<Client, ConnectError> {
-        let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let (Some(path), Some(token)) = (var(ENV_SOCK), var(ENV_TOKEN)) else {
-            return Err(ConnectError::Unavailable(
-                "에이전트 연계를 쓸 수 없습니다. 연계를 켠 sshub의 로컬 pane에서 실행하세요.".into(),
-            ));
-        };
-        let stream = UnixStream::connect(&path).map_err(|error| match error.kind() {
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
-                ConnectError::Unavailable("sshub에 연결할 수 없습니다. 앱이 종료된 것 같습니다.".into())
-            }
-            ErrorKind::PermissionDenied => ConnectError::Failed(format!(
-                "소켓 접근이 거부되었습니다. 에이전트의 샌드박스가 막았을 수 있습니다.\n\
-                 Claude Code라면 사용자가 sandbox.network.allowUnixSockets에 다음 경로를 넣어야 합니다:\n{path}"
-            )),
-            _ => ConnectError::Failed(format!("sshub에 연결하지 못했습니다: {error}")),
-        })?;
-        let client = Client { reader: BufReader::new(stream), token };
-        client.set_timeout(Some(REPLY_TIMEOUT)).map_err(ConnectError::Failed)?;
-        Ok(client)
-    }
-
-    fn set_timeout(&self, timeout: Option<Duration>) -> Result<(), String> {
-        self.reader.get_ref().set_read_timeout(timeout).map_err(|e| e.to_string())
-    }
-
-    fn request(&mut self, op: Op) -> Result<(), String> {
-        let request = Request { v: PROTOCOL_VERSION, token: self.token.clone(), op };
-        let mut line = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-        match self.reader.get_mut().write_all(&line) {
-            // 상대가 먼저 닫았다. 닫기 전에 남긴 응답이 있을 수 있으니 읽기로 넘긴다.
-            Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
-            other => other.map_err(|e| format!("sshub에 요청하지 못했습니다: {e}")),
-        }
-    }
-
-    /// 연결이 끝났으면 `None`.
-    fn read(&mut self) -> Result<Option<Reply>, String> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(0) => Ok(None),
-            Ok(_) => serde_json::from_str::<ServerMessage>(&line)
-                .map(|message| Some(message.reply))
-                .map_err(|_| unexpected()),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => Ok(None),
-            Err(e) => Err(format!("sshub가 응답하지 않습니다: {e}")),
-        }
-    }
-
-    fn call(mut self, op: Op) -> Result<Reply, String> {
-        self.request(op)?;
-        match self.read()? {
-            Some(Reply::Error { message, .. }) => Err(message),
-            Some(reply) => Ok(reply),
-            None => Err("sshub가 연결을 끊었습니다.".to_string()),
-        }
-    }
 }

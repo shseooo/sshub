@@ -11,6 +11,7 @@ mod closing;
 mod drag_drop;
 mod layouts;
 mod menus;
+mod prompts;
 mod renaming;
 
 use std::cell::RefCell;
@@ -113,6 +114,9 @@ pub struct TerminalWorkspace {
     /// 에이전트 연결 팝업.
     agent_links: Option<Entity<agents::AgentLinks>>,
     agent_links_sub: Option<Subscription>,
+    /// 지난 프롬프트 팝업.
+    prompts: Option<Entity<prompts::Prompts>>,
+    prompts_sub: Option<Subscription>,
     /// 분할 레이아웃 저장·불러오기 팝업.
     layouts: Option<Entity<layouts::Layouts>>,
     layouts_sub: Option<Subscription>,
@@ -205,6 +209,8 @@ impl TerminalWorkspace {
             agent_log_sub: None,
             agent_links: None,
             agent_links_sub: None,
+            prompts: None,
+            prompts_sub: None,
             layouts: None,
             layouts_sub: None,
             // 렌더마다 디스크를 보지 않게 창을 열 때 한 번만 확인한다.
@@ -931,6 +937,7 @@ impl TerminalWorkspace {
         let agent_log_this = cx.entity().downgrade();
         let agent_start_this = cx.entity().downgrade();
         let agent_links_this = cx.entity().downgrade();
+        let agent_prompts_this = cx.entity().downgrade();
         let drag_over_this = cx.entity().downgrade();
         let labels: HashMap<SessionId, SharedString> = self
             .tabs
@@ -975,6 +982,14 @@ impl TerminalWorkspace {
                     .update(cx, |this, cx| {
                         this.focus_pane(session.clone(), window, cx);
                         this.open_agent_links(session, at, window, cx)
+                    })
+                    .ok();
+            }),
+            agent_prompts: Box::new(move |session, at, window, cx| {
+                agent_prompts_this
+                    .update(cx, |this, cx| {
+                        this.focus_pane(session.clone(), window, cx);
+                        this.open_prompts(session, at, window, cx)
                     })
                     .ok();
             }),
@@ -1186,6 +1201,9 @@ impl Render for TerminalWorkspace {
                         agents: agents::badges(&self.registry, self.lang, &theme, cx),
                         launchers: agents::launchers(&self.installed_agents, self.lang),
                         link_tooltip: agents::link_title(self.lang).into(),
+                        prompts_tooltip: tr(self.lang, TrKey::TermAgentPrompts)
+                            .trim_end_matches('…')
+                            .into(),
                         leaf_count: leaves(&tab.root).len(),
                         drag_over,
                         renaming: self.pane_rename.as_ref().map(|(id, input)| (id, input)),
@@ -1253,6 +1271,9 @@ impl Render for TerminalWorkspace {
         }
         if let Some(links) = self.agent_links.clone() {
             root = root.child(links);
+        }
+        if let Some(prompts) = self.prompts.clone() {
+            root = root.child(prompts);
         }
         if let Some(layouts) = self.layouts.clone() {
             root = root.child(layouts);

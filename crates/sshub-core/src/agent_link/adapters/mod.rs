@@ -25,6 +25,27 @@ const CLAUDE_CTL: &str = "claude/bin/sshub-ctl";
 const OPENCODE_LAUNCH: &str = "opencode/launch";
 const LINK_PROMPT: &str = include_str!("link-prompt.md");
 
+const SHELL_COMMANDS: &str = "\
+- 연결된 상대 보기: `{CTL} peers`
+- 보내기(본문은 stdin): `{CTL} send <상대> [--reply-to <번호>] <<'EOF'`
+- 끝났는지 챙겨야 하는 일(리뷰, 테스트, 구현 등)을 맡기기(본문은 stdin): `{CTL} request <상대> '<짧은 제목>' <<'EOF'`
+- 작업 요청을 받으면 `{CTL} task <번호> working`으로 시작을 알리고, 끝나면 결과 요약을 stdin으로 `{CTL} task <번호> done`, 못 하면 이유와 함께 `{CTL} task <번호> failed`. 결과는 맡긴 쪽에 전달되므로 따로 답장하지 않는다.";
+
+const TOOL_COMMANDS: &str = "\
+- 연결된 상대 보기: sshub 도구 `peers`
+- 보내기: sshub 도구 `send`
+- 끝났는지 챙겨야 하는 일(리뷰, 테스트, 구현 등)을 맡기기: sshub 도구 `request`
+- 작업 요청을 받으면 sshub 도구 `task`로 `working`을 알리고, 끝나면 결과 요약과 함께 `done`, 못 하면 이유와 함께 `failed`. 결과는 맡긴 쪽에 전달되므로 따로 답장하지 않는다.";
+
+/// 에이전트에 주는 안내. 명령을 부르는 방법만 에이전트마다 다르다.
+pub fn link_prompt(agent: AgentKind) -> String {
+    let commands = match agent.ctl_command() {
+        Some(ctl) => SHELL_COMMANDS.replace("{CTL}", ctl),
+        None => TOOL_COMMANDS.to_string(),
+    };
+    LINK_PROMPT.replace("{COMMANDS}", &commands)
+}
+
 fn prompt_file(agent: AgentKind) -> String {
     format!("{}-link-prompt.md", agent.as_str())
 }
@@ -43,7 +64,7 @@ impl Adapters {
         let mut files: Vec<(String, String)> =
             FILES.iter().map(|(name, content)| (name.to_string(), content.to_string())).collect();
         for agent in [AgentKind::Claude, AgentKind::Pi, AgentKind::Opencode] {
-            files.push((prompt_file(agent), LINK_PROMPT.replace("{CTL}", agent.ctl_command())));
+            files.push((prompt_file(agent), link_prompt(agent)));
         }
         let opencode_config = serde_json::json!({
             "plugins": [root.join("opencode")],
@@ -90,6 +111,8 @@ impl Adapters {
                 let args = command.strip_prefix("opencode").unwrap_or_default();
                 format!("{}{args}", quoted(OPENCODE_LAUNCH))
             }
+            // 전용 서버를 띄우고 이어 주는 일은 sshub-ctl이 한다. 안내는 MCP로 준다.
+            AgentKind::Codex => format!("\"$SSHUB_CTL\" {command}"),
         }
     }
 }
@@ -169,6 +192,9 @@ mod tests {
         let prompt = |agent| std::fs::read_to_string(root.join(prompt_file(agent))).unwrap();
         assert!(prompt(AgentKind::Pi).contains("`\"$SSHUB_CTL\" peers`"));
         assert!(prompt(AgentKind::Claude).contains("`sshub-ctl peers`"));
+        assert!(prompt(AgentKind::Claude).contains("sshub-ctl task <번호> done"));
+        let codex = link_prompt(AgentKind::Codex);
+        assert!(codex.contains("sshub 도구 `send`") && !codex.contains("CTL"), "{codex}");
     }
 
     /// 자동 압축은 작업 **도중에** `SessionStart`(compact)를 낸다. 그때 대기를

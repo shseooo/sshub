@@ -400,6 +400,13 @@ impl Terminal {
         }
     }
 
+    /// 앱이 고른 글을 입력줄에 넣는다. 사용자가 붙여넣은 것이 아니므로 **실행되면 안
+    /// 된다** — 붙여넣기를 구별하지 못하는 프로그램에는 개행을 공백으로 바꿔 넣는다.
+    pub fn insert_text(&mut self, text: &str) {
+        let bracketed = self.last_content.mode.contains(TermMode::BRACKETED_PASTE);
+        self.paste(&insertable(text, bracketed));
+    }
+
     /// 붙여넣기 — bracketed paste 모드를 존중한다.
     pub fn paste(&mut self, text: &str) {
         if text.is_empty() {
@@ -930,9 +937,26 @@ fn line_text<T: EventListener>(term: &Term<T>, line: Line) -> (String, Vec<Colum
     (text, map)
 }
 
+/// 제어 문자를 지운다 — 이스케이프가 남으면 붙여넣기 표시를 스스로 닫을 수 있다.
+fn insertable(text: &str, bracketed: bool) -> String {
+    let safe = text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control());
+    if bracketed {
+        safe.collect()
+    } else {
+        safe.map(|c| if c.is_control() { ' ' } else { c }).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inserted_text_can_neither_run_nor_close_the_paste() {
+        let text = "a\r\n\u{1b}[201~b\tc";
+        assert_eq!(insertable(text, true), "a\n[201~b\tc");
+        assert_eq!(insertable(text, false), "a [201~b c");
+    }
 
     #[test]
     fn terminal_bounds_floor_to_whole_cells() {

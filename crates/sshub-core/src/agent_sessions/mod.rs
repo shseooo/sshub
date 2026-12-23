@@ -1,4 +1,4 @@
-//! 코딩 에이전트(Claude Code · pi · opencode …) 세션 탐색 + 재개 명령.
+//! 코딩 에이전트(Claude Code · pi · opencode · Codex …) 세션 탐색 + 재개 명령.
 //!
 //! 에이전트마다 세션을 **cwd 기준으로** 로컬 파일에 남기고, 세션 id로 재개하는
 //! CLI 플래그가 있다. 이 모듈은 "이 폴더에서 열었던 세션 목록"을 읽어 주고,
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub use agents::{claude_code::ClaudeCode, opencode::Opencode, pi::Pi};
+pub use agents::{claude_code::ClaudeCode, codex::Codex, opencode::Opencode, pi::Pi};
 
 /// 홈 디렉터리와 환경 변수 — 실제 프로세스 값 또는 테스트용 고정값.
 #[derive(Debug, Clone, Default)]
@@ -57,7 +57,7 @@ pub struct AgentSession {
 
 /// 에이전트 어댑터. 파일 형식과 CLI 플래그를 아는 유일한 곳.
 pub trait SessionAgent: Send + Sync {
-    /// 안정적인 식별자 (`"claude"`, `"pi"`, `"opencode"`). 저장·로그에 쓴다.
+    /// 안정적인 식별자 (`"claude"`, `"pi"`, `"opencode"`, `"codex"`). 저장·로그에 쓴다.
     fn id(&self) -> &'static str;
     /// 메뉴에 보이는 이름.
     fn display_name(&self) -> &'static str;
@@ -70,8 +70,9 @@ pub trait SessionAgent: Send + Sync {
     fn lists_sessions(&self) -> bool {
         true
     }
-    /// `cwd`의 세션들이 들어 있는 디렉터리. 없으면 `None`.
-    fn project_dir(&self, env: &Env, cwd: &Path) -> Option<PathBuf>;
+    /// `cwd`의 세션일 수 있는 파일들 — 최근 갱신 순. 다른 cwd의 것이 섞여 있으면
+    /// [`Self::parse_session`]이 거른다.
+    fn session_files(&self, env: &Env, cwd: &Path) -> Vec<(SystemTime, PathBuf)>;
     /// 세션 파일 하나 → 요약. 이 에이전트의 세션 파일이 아니거나 다른 cwd의
     /// 것이면 `None`.
     fn parse_session(&self, path: &Path, cwd: &Path) -> Option<AgentSession>;
@@ -81,7 +82,7 @@ pub trait SessionAgent: Send + Sync {
 
 /// 지원하는 에이전트 전부. 메뉴 순서가 곧 이 순서다.
 pub fn registry() -> Vec<Box<dyn SessionAgent>> {
-    vec![Box::new(ClaudeCode), Box::new(Pi), Box::new(Opencode)]
+    vec![Box::new(ClaudeCode), Box::new(Pi), Box::new(Opencode), Box::new(Codex)]
 }
 
 /// 셸에 그대로 넣어도 안전한 세션 id인가 — 영숫자·`-`·`_`만, 1..=64자.
@@ -99,29 +100,10 @@ pub fn list_sessions(
     cwd: &Path,
     limit: usize,
 ) -> Vec<AgentSession> {
-    let Some(dir) = agent.project_dir(env, cwd) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    // mtime으로 먼저 정렬해 최근 파일부터 파싱하고, `limit`개가 차면 멈춘다 —
-    // 세션 파일은 수 MB까지 커서 전부 읽으면 메뉴가 늦게 뜬다.
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                return None;
-            }
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((modified, path))
-        })
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-
+    // 최근 파일부터 파싱하고 `limit`개가 차면 멈춘다 — 세션 파일은 수 MB까지
+    // 커서 전부 읽으면 메뉴가 늦게 뜬다.
     let mut out = Vec::new();
-    for (modified, path) in files {
+    for (modified, path) in agent.session_files(env, cwd) {
         if out.len() >= limit {
             break;
         }
@@ -134,6 +116,25 @@ pub fn list_sessions(
         }
     }
     out
+}
+
+/// `dirs` 바로 아래의 `.jsonl` 파일들 — 최근 갱신 순.
+fn newest_jsonl(dirs: &[PathBuf]) -> Vec<(SystemTime, PathBuf)> {
+    let mut files: Vec<(SystemTime, PathBuf)> = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                return None;
+            }
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
 }
 
 /// 메뉴 한 묶음 — 에이전트 하나와 그 세션들.

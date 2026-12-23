@@ -19,7 +19,7 @@ use std::time::Duration;
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::OsRng;
 
-use super::hub::{ConnId, Effect, Hub, LinkError, PaneView, Record};
+use super::hub::{ConnId, Effect, Hub, LinkError, PaneView, Record, Task};
 use super::protocol::{Op, Reply, Request, ServerMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use crate::fsutil::rm_force;
 
@@ -154,6 +154,20 @@ impl AgentLinkServer {
 
     pub fn history(&self) -> Vec<Record> {
         self.shared.lock().hub.history()
+    }
+
+    /// 이번 실행에서 맡긴 작업. 오래된 것부터.
+    pub fn tasks(&self) -> Vec<Task> {
+        self.shared.lock().hub.tasks()
+    }
+
+    /// 사용자가 이 pane의 에이전트에 친 말. 오래된 것부터.
+    pub fn prompts(&self, session: &str) -> Vec<String> {
+        self.shared.lock().hub.prompts(session)
+    }
+
+    pub fn forget_prompt(&self, session: &str, text: &str) {
+        self.change(|hub| (hub.forget_prompt(session, text), Vec::new()));
     }
 
     fn change<T>(&self, f: impl FnOnce(&mut Hub) -> (T, Vec<Effect>)) -> T {
@@ -338,6 +352,12 @@ fn handle(shared: &Shared, conn: ConnId, request: Request) -> bool {
     let result = match request.op {
         Op::Peers => Ok((hub.peers(&session), Vec::new())),
         Op::Send { to, reply_to, body } => hub.send(&session, &to, reply_to, &body),
+        Op::Request { to, title, body } => hub.request(&session, &to, &title, &body),
+        Op::Task { id, state, body } => hub.report_task(&session, id, state, &body),
+        Op::Prompt { text } => {
+            hub.prompt(&session, &text);
+            Ok((Reply::Ok, Vec::new()))
+        }
         Op::Wait { agent } => Ok((Reply::Ok, hub.listen(&session, conn, agent, true))),
         Op::Listen { agent } => Ok((Reply::Ok, hub.listen(&session, conn, agent, false))),
         Op::State { state } => Ok((Reply::Ok, hub.set_activity(&session, state))),

@@ -5268,6 +5268,7 @@ dependencies = [
 name = "sshub-ctl"
 version = "0.6.2"
 dependencies = [
+ "libc",
  "serde_json",
  "sshub-core",
  "tempfile",

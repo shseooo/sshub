@@ -12,6 +12,8 @@ pub enum SvgIcon {
     Claude,
     Pi,
     Opencode,
+    Codex,
+    Copy,
     Link,
     Unlink,
     Pause,
@@ -22,10 +24,12 @@ pub enum SvgIcon {
 }
 
 impl SvgIcon {
-    const ALL: [SvgIcon; 10] = [
+    const ALL: [SvgIcon; 12] = [
         SvgIcon::Claude,
         SvgIcon::Pi,
         SvgIcon::Opencode,
+        SvgIcon::Codex,
+        SvgIcon::Copy,
         SvgIcon::Link,
         SvgIcon::Unlink,
         SvgIcon::Pause,
@@ -41,6 +45,7 @@ impl SvgIcon {
             "claude" => Some(SvgIcon::Claude),
             "pi" => Some(SvgIcon::Pi),
             "opencode" => Some(SvgIcon::Opencode),
+            "codex" => Some(SvgIcon::Codex),
             _ => None,
         }
     }
@@ -59,6 +64,8 @@ impl SvgIcon {
             SvgIcon::Claude => asset!("claude.svg"),
             SvgIcon::Pi => asset!("pi.svg"),
             SvgIcon::Opencode => asset!("opencode.svg"),
+            SvgIcon::Codex => asset!("codex.svg"),
+            SvgIcon::Copy => asset!("copy.svg"),
             SvgIcon::Link => asset!("link.svg"),
             SvgIcon::Unlink => asset!("unlink.svg"),
             SvgIcon::Pause => asset!("pause.svg"),

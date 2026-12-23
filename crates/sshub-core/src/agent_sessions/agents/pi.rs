@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::super::{jsonl, title_line, AgentSession, Env, SessionAgent};
+use super::super::{jsonl, newest_jsonl, title_line, AgentSession, Env, SessionAgent};
 
 pub struct Pi;
 
@@ -61,9 +61,8 @@ impl SessionAgent for Pi {
         Self::agent_dir(env).is_dir()
     }
 
-    fn project_dir(&self, env: &Env, cwd: &Path) -> Option<PathBuf> {
-        let dir = Self::sessions_root(env).join(Self::encode_cwd(cwd));
-        dir.is_dir().then_some(dir)
+    fn session_files(&self, env: &Env, cwd: &Path) -> Vec<(SystemTime, PathBuf)> {
+        newest_jsonl(&[Self::sessions_root(env).join(Self::encode_cwd(cwd))])
     }
 
     fn parse_session(&self, path: &Path, cwd: &Path) -> Option<AgentSession> {

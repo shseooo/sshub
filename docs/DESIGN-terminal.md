@@ -420,8 +420,8 @@ CoreGraphics(`CGDisplayBounds`)에서 직접 가져와 전역 좌표로 올린�
 ## 13. 코딩 에이전트 세션 재개 (2026-09-17)
 
 pane 우클릭 → "코딩 에이전트 세션…" → 그 pane의 **라이브 cwd**에서 열었던
-Claude Code·pi 세션 목록(최근 순, 에이전트당 8개)을 2단 메뉴로 보여 주고,
-고르면 재개 명령(`claude --resume <id>` / `pi --session <id>`)에 Enter를 붙여
+Claude Code·pi·Codex 세션 목록(최근 순, 에이전트당 8개)을 2단 메뉴로 보여 주고,
+고르면 재개 명령(`claude --resume <id>` / `pi --session <id>` / `codex resume <id>`)에 Enter를 붙여
 PTY로 보낸다. "새 세션 시작"은 바이너리 이름만 보낸다.
 
 - **코어** `sshub_core::agent_sessions` — `SessionAgent` 트레이트 하나가 에이전트
@@ -434,6 +434,9 @@ PTY로 보낸다. "새 세션 시작"은 바이너리 이름만 보낸다.
   - pi: `~/.pi/agent/sessions/--<cwd에서 '/'만 '-'로>--/<시각>_<uuid>.jsonl`.
     첫 줄 `{"type":"session","id","cwd"}` 헤더. 제목은 `session_info.name`,
     없으면 첫 사용자 메시지. `PI_CODING_AGENT_SESSION_DIR`/`PI_CODING_AGENT_DIR` 존중.
+  - Codex: `~/.codex/sessions/<년>/<월>/<일>/rollout-*.jsonl`. 폴더가 날짜별이라 최근
+    300개의 첫 줄(`session_meta`)에서 `cwd`를 본다. 제목은 `session_index.jsonl`의
+    `thread_name`, 없으면 첫 사용자 메시지. 하위 대화(`thread_source`)는 뺀다. `CODEX_HOME` 존중.
   - 형식은 전부 비공식 → 파싱 실패 파일은 건너뛴다. 큰 파일(수 MB)은 필요한
     부분 문자열이 든 줄만 JSON 파싱한다(`jsonl::scan`) — 13MB에 40ms 수준.
   - 세션 id는 `is_safe_id`(영숫자·`-`·`_`, ≤64자)를 통과한 것만 셸에 넣는다.
@@ -488,3 +491,27 @@ pane 우클릭 → "즐겨찾기 경로…" → 설정에 저장한 폴더 목�
   로직은 `sshub_splits::SavedSplit`. 읽을 수 없는 항목은 목록에서만 빼고 파일에는 둔다.
 - 서버 id는 재사용되지 않으므로 지운 서버의 pane이 다른 서버로 접속하는 일은 없다.
   접속하지 못한 pane은 닫힌 세션 안내를 보인다.
+
+## 16. 별도 worktree에서 에이전트 시작 (2026-12-23)
+
+여러 에이전트가 한 폴더에서 일하면 한쪽의 `git add -A`가 다른 쪽이 고치던 파일까지
+커밋한다. 에이전트 시작 메뉴의 "별도 worktree에서 새 세션"은 작업 폴더와 브랜치를 나눈다.
+
+```sh
+git worktree add -b 'sshub/pi-1223-150405' '<저장소>-worktrees/pi-1223-150405' && cd '…' && pi
+```
+
+- **pane의 셸에 보낸다**: 앱이 뒤에서 실행하지 않는다. 무엇이 생겼는지 보이고, git의 오류와
+  훅 출력도 그대로 보인다. 만들지 못하면 에이전트는 뜨지 않는다.
+- **위치**: 저장소 옆 `<저장소>-worktrees/`. 안에 두면 저장소의 검색과 `git status`에 섞인다.
+- **시작점**: 지금 폴더의 마지막 커밋. 커밋하지 않은 변경과 `.env`처럼 추적하지 않는
+  파일은 따라가지 않는다. 메뉴에 "마지막 커밋에서"라고 적는다. 하위 폴더에서 시작하면
+  새 worktree의 같은 폴더에서 연다.
+- **지우기**: 그 안에서 메뉴를 열면 "이 worktree를 지우고 원래 폴더로"가 보인다. 강제
+  옵션을 쓰지 않으므로 커밋하지 않은 변경이 있으면 git이 거절하고, 합치지 않은 브랜치는
+  남는다. `sshub/` 브랜치이고 `-worktrees/` 안에 있을 때만 보인다.
+- 에이전트의 자체 기능(`claude --worktree`, `codex --worktree`)은 pi·opencode에 없어 쓰지
+  않는다.
+- 새 폴더라 Claude Code와 Codex는 처음에 폴더를 믿는지 묻는다. 대신 답하지 않는다.
+- git은 `.git`이 보일 때만 부른다. 개발 도구가 없는 Mac에서는 git을 부르면 설치 창이 뜬다.
+- 코드: `sshub_core::git_worktree`, `menus.rs::show_agent_sessions_menu`.
