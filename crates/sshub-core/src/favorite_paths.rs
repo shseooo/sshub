@@ -32,7 +32,7 @@ pub fn cd_command(path: &str) -> Option<String> {
 }
 
 /// POSIX 작은따옴표 인용. 안의 `'`는 `'\''`로 끊어 잇는다.
-fn single_quote(s: &str) -> String {
+pub fn single_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for ch in s.chars() {

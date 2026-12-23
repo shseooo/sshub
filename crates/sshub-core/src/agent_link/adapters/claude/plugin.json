@@ -1,0 +1,5 @@
+{
+  "name": "sshub-link",
+  "version": "1.0.0",
+  "description": "sshub 에이전트 연계 — 연결된 다른 pane의 에이전트와 메시지를 주고받는다"
+}

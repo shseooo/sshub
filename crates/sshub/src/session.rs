@@ -189,6 +189,7 @@ mod tests {
         assert!(banner.contains("deploy@example.com:2200"));
         assert!(banner.starts_with("\u{1b}[90m"), "회색 SGR로 시작");
         assert_eq!(plan.cwd, PathBuf::from("/home/u"), "SSH는 로컬 홈에서 실행");
+        assert!(!plan.env.iter().any(|(k, _)| k.starts_with("SSHUB_")), "에이전트 신원은 로컬 전용");
     }
 
     #[test]

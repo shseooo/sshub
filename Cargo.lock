@@ -5265,6 +5265,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sshub-ctl"
+version = "0.5.6"
+dependencies = [
+ "serde_json",
+ "sshub-core",
+ "tempfile",
+]
+
+[[package]]
 name = "sshub-splits"
 version = "0.5.6"
 dependencies = [

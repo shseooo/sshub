@@ -90,6 +90,15 @@ pub enum FocusDir {
     Down,
 }
 
+/// pane 헤더의 에이전트 배지.
+pub struct AgentBadge {
+    pub text: SharedString,
+    /// 상태 점의 색.
+    pub color: gpui::Hsla,
+    /// 사용자가 할 일이 있다 (메시지 확인).
+    pub attention: bool,
+}
+
 /// 트리 렌더링에 필요한 주변 정보 묶음.
 pub struct PaneTreeCtx<'a> {
     pub tab_id: TabId,
@@ -100,6 +109,8 @@ pub struct PaneTreeCtx<'a> {
     pub geometry: GeometryRef,
     pub handlers: Rc<PaneHandlers>,
     pub theme: &'a Theme,
+    /// 에이전트가 있는 pane의 배지 (에이전트 연계).
+    pub agents: HashMap<SessionId, AgentBadge>,
     /// 이 탭의 leaf 수 — 헤더 표시 여부의 유일한 근거([`pane_header_visible`]).
     pub leaf_count: usize,
     /// 드래그가 올라와 있는 pane과 그때의 삽입 방향 (드롭 미리보기).
@@ -129,6 +140,8 @@ pub struct PaneHandlers {
     pub rename: PaneCallback,
     /// 우클릭 — pane 컨텍스트 메뉴.
     pub context_menu: PaneMenuCallback,
+    /// 에이전트 배지 클릭 — 메시지 기록 열기.
+    pub agent_log: PaneCallback,
     pub divider_down: DividerCallback,
     pub drop_pane: PaneDropCallback,
     pub drop_tab: TabDropCallback,
@@ -564,6 +577,26 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
         session_id: session_id.clone(),
     };
 
+    let badge = ctx.agents.get(&session_id).map(|badge| {
+        let (handlers, id) = (ctx.handlers.clone(), session_id.clone());
+        div()
+            .id(element_id("agent-badge", session_id.as_str()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(if badge.attention { theme.warning } else { theme.text_muted })
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme.text))
+            .child(div().size(px(6.0)).rounded_full().bg(badge.color))
+            .child(badge.text.clone())
+            // 헤더는 드래그 손잡이다. 여기서 멈추지 않으면 누를 때 끌기가 시작된다.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| (handlers.agent_log)(id.clone(), window, cx))
+    });
+
     let tooltip_label = label.clone();
     div()
         .id(element_id("pane-header", session_id.as_str()))
@@ -582,6 +615,7 @@ fn render_pane_header(leaf: &TerminalLeaf, ctx: &PaneTreeCtx<'_>, focused: bool)
         .border_color(if focused { theme.accent } else { theme.border_subtle })
         .cursor(CursorStyle::OpenHand)
         .child(title)
+        .children(badge)
         .child(div().flex_shrink_0().text_xs().text_color(theme.text_disabled).child("⠿"))
         .on_mouse_down(
             MouseButton::Left,

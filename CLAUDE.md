@@ -31,7 +31,8 @@ bun scripts/gen_i18n.mjs     # 문자열 변경 후 i18n 재생성
   `ssh_config/{document,parse,file}`, `crypto`, `keys_io`, `key_scan`, `sidecar`,
   `ssh_args`, `settings`, `scrollback`, `terminal_cwd`, `window_state`,
   `agent_sessions`(코딩 에이전트 세션 탐색·재개 명령 — 에이전트 어댑터는
-  `agent_sessions/agents/` 아래 파일 하나씩).
+  `agent_sessions/agents/` 아래 파일 하나씩), `agent_link`(에이전트 연계 중계기).
+- `crates/sshub-ctl/` — pane 안의 에이전트가 중계기와 말하는 CLI. gpui 의존 없음.
 - `crates/sshub-splits/` — 분할 트리·탭 순수 연산 (gpui 의존 없음).
 - `crates/sshub-terminal/` — alacritty 래핑 터미널 모델. **모든 alacritty import는
   `backend.rs` 한 곳**(seam)에만 둔다.

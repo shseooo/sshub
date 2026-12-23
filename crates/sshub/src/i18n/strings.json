@@ -1068,5 +1068,240 @@
     "en": "No favorite paths yet.",
     "ko": "아직 즐겨찾기 경로가 없습니다.",
     "ja": "お気に入りパスはまだありません。"
+  },
+  "term.agentLink": {
+    "en": "Link agents…",
+    "ko": "에이전트 연결…",
+    "ja": "エージェント連携…"
+  },
+  "term.agentLinkOff": {
+    "en": "Turn on agent linking in Settings first",
+    "ko": "설정에서 에이전트 연계를 먼저 켜세요",
+    "ja": "先に設定でエージェント連携をオンにしてください"
+  },
+  "term.agentLinkOldPane": {
+    "en": "This pane was opened before linking was on — use a new pane",
+    "ko": "연계를 켜기 전에 연 pane — 새 pane을 쓰세요",
+    "ja": "連携をオンにする前のペインです — 新しいペインを使ってください"
+  },
+  "term.agentLinkNoAgent": {
+    "en": "No linkable agent here — start one from “Coding agent sessions…”",
+    "ko": "이 pane에 연결할 에이전트 없음 — “코딩 에이전트 세션…”에서 시작하세요",
+    "ja": "連携できるエージェントなし —「コーディングエージェントのセッション…」から開始してください"
+  },
+  "term.agentLinkNoPeers": {
+    "en": "No other agent to link with",
+    "ko": "연결할 다른 에이전트 없음",
+    "ja": "連携できる他のエージェントなし"
+  },
+  "term.agentLinkConnect": {
+    "en": "Link with {name}",
+    "ko": "{name} 연결",
+    "ja": "{name} と連携"
+  },
+  "term.agentLinkDisconnect": {
+    "en": "Unlink {name}",
+    "ko": "{name} 연결 해제",
+    "ja": "{name} との連携を解除"
+  },
+  "term.agentLinkPause": {
+    "en": "Pause {name}",
+    "ko": "{name} 일시 정지",
+    "ja": "{name} を一時停止"
+  },
+  "term.agentLinkResume": {
+    "en": "Resume {name}",
+    "ko": "{name} 계속",
+    "ja": "{name} を再開"
+  },
+  "term.agentLinkLog": {
+    "en": "Messages…",
+    "ko": "오간 메시지…",
+    "ja": "メッセージ…"
+  },
+  "term.agentLinkConfirm": {
+    "en": "{a} and {b} will be able to message each other and ask each other to do work. Each agent acts with its own permissions, so a restricted agent can ask a less restricted one to act for it.",
+    "ko": "{a}, {b}가 서로 메시지를 보내고 일을 부탁할 수 있게 됩니다. 각 에이전트는 자기 권한으로 움직이므로, 권한이 좁은 쪽이 넓은 쪽에 일을 시킬 수 있습니다.",
+    "ja": "{a} と {b} が互いにメッセージを送り、作業を依頼できるようになります。各エージェントは自分の権限で動くため、権限の狭い側が広い側に作業を頼むことができます。"
+  },
+  "term.agentLinkConfirmAction": {
+    "en": "Link",
+    "ko": "연결",
+    "ja": "連携"
+  },
+  "term.agentStarting": {
+    "en": "waiting for first input",
+    "ko": "첫 입력 대기",
+    "ja": "最初の入力待ち"
+  },
+  "term.agentIdle": {
+    "en": "idle",
+    "ko": "유휴",
+    "ja": "待機中"
+  },
+  "term.agentBusy": {
+    "en": "working",
+    "ko": "작업 중",
+    "ja": "作業中"
+  },
+  "term.agentInterrupted": {
+    "en": "stopped by you",
+    "ko": "사용자가 멈춤",
+    "ja": "ユーザーが停止"
+  },
+  "term.agentDisconnected": {
+    "en": "ended",
+    "ko": "종료됨",
+    "ja": "終了"
+  },
+  "agentLog.title": {
+    "en": "Agent messages",
+    "ko": "에이전트 메시지",
+    "ja": "エージェントのメッセージ"
+  },
+  "agentLog.desc": {
+    "en": "Kept in memory only and gone when sshub quits.",
+    "ko": "메모리에만 보관하며 sshub를 종료하면 사라집니다.",
+    "ja": "メモリにのみ保持され、sshub を終了すると消えます。"
+  },
+  "agentLog.empty": {
+    "en": "No messages yet.",
+    "ko": "아직 오간 메시지가 없습니다.",
+    "ja": "まだメッセージはありません。"
+  },
+  "agentLog.noLinks": {
+    "en": "No linked agents.",
+    "ko": "연결된 에이전트가 없습니다.",
+    "ja": "連携中のエージェントはありません。"
+  },
+  "agentLog.budget": {
+    "en": "{n} automatic deliveries left",
+    "ko": "자동 전달 {n}건 남음",
+    "ja": "自動配信 残り{n}件"
+  },
+  "agentLog.unlimited": {
+    "en": "Automatic delivery, no limit",
+    "ko": "자동 전달 — 무제한",
+    "ja": "自動配信 — 無制限"
+  },
+  "agentLog.paused": {
+    "en": "Paused — messages wait until you continue",
+    "ko": "멈춤 — 계속할 때까지 메시지가 쌓입니다",
+    "ja": "停止中 — 再開するまでメッセージは待機します"
+  },
+  "agentLog.pause": {
+    "en": "Pause",
+    "ko": "일시 정지",
+    "ja": "一時停止"
+  },
+  "agentLog.resume": {
+    "en": "Continue",
+    "ko": "계속",
+    "ja": "再開"
+  },
+  "agentLog.queued": {
+    "en": "waiting",
+    "ko": "대기 중",
+    "ja": "待機中"
+  },
+  "agentLog.delivered": {
+    "en": "delivered",
+    "ko": "전달됨",
+    "ja": "配信済み"
+  },
+  "agentLog.dropped": {
+    "en": "not delivered",
+    "ko": "전달 안 됨",
+    "ja": "未配信"
+  },
+  "agentLog.close": {
+    "en": "Close",
+    "ko": "닫기",
+    "ja": "閉じる"
+  },
+  "settings.agentLink": {
+    "en": "Agent linking",
+    "ko": "에이전트 연계",
+    "ja": "エージェント連携"
+  },
+  "settings.agentLinkDesc": {
+    "en": "Lets coding agents in different local panes message each other. Only pairs you link can talk. Applies to panes opened after turning it on, and to agents started from “Coding agent sessions…”.",
+    "ko": "로컬 pane의 코딩 에이전트끼리 메시지를 주고받게 합니다. 직접 연결한 쌍만 대화할 수 있습니다. 켠 뒤에 연 pane에서 “코딩 에이전트 세션…”으로 띄운 에이전트에 적용됩니다.",
+    "ja": "ローカルペインのコーディングエージェント同士でメッセージをやり取りできます。連携させた組だけが会話できます。オンにした後に開いたペインで「コーディングエージェントのセッション…」から起動したエージェントに適用されます。"
+  },
+  "settings.agentLinkLimit": {
+    "en": "Automatic deliveries",
+    "ko": "자동 전달 건수",
+    "ja": "自動配信の件数"
+  },
+  "settings.agentLinkLimitDesc": {
+    "en": "After this many messages, a link pauses until you press Continue. Unlimited lets agents keep messaging each other, which can use up tokens quickly.",
+    "ko": "연결마다 이만큼 전달하면 멈추고, “계속”을 누르면 이어집니다. 무제한이면 에이전트끼리 계속 주고받아 토큰을 많이 쓸 수 있습니다.",
+    "ja": "連携ごとにこの件数を配信すると停止し、「再開」を押すと続きます。無制限ではエージェント同士が続けてやり取りし、トークンを大量に消費することがあります。"
+  },
+  "settings.agentLinkCount": {
+    "en": "{n} messages",
+    "ko": "{n}건",
+    "ja": "{n}件"
+  },
+  "settings.agentLinkUnlimited": {
+    "en": "Unlimited",
+    "ko": "무제한",
+    "ja": "無制限"
+  },
+  "settings.agentLinkFailed": {
+    "en": "Could not start agent linking: {error}",
+    "ko": "에이전트 연계를 시작하지 못했습니다: {error}",
+    "ja": "エージェント連携を開始できませんでした: {error}"
+  },
+  "term.agentPending": {
+    "en": "{n} to review",
+    "ko": "확인 필요 {n}",
+    "ja": "要確認 {n}"
+  },
+  "term.agentLinkAsk": {
+    "en": "Ask me before each message with {name}",
+    "ko": "{name} 메시지 매번 확인",
+    "ja": "{name} とのメッセージを毎回確認"
+  },
+  "term.agentLinkAuto": {
+    "en": "Deliver automatically with {name}",
+    "ko": "{name} 메시지 자동 전달",
+    "ja": "{name} とのメッセージを自動配信"
+  },
+  "agentLog.confirm": {
+    "en": "Asks before each message — only approved ones are delivered",
+    "ko": "매번 확인 — 승인한 메시지만 전달합니다",
+    "ja": "毎回確認 — 承認したメッセージのみ配信します"
+  },
+  "agentLog.ask": {
+    "en": "Ask every time",
+    "ko": "매번 확인",
+    "ja": "毎回確認"
+  },
+  "agentLog.auto": {
+    "en": "Deliver automatically",
+    "ko": "자동 전달",
+    "ja": "自動配信"
+  },
+  "agentLog.pending": {
+    "en": "needs your review",
+    "ko": "확인 필요",
+    "ja": "要確認"
+  },
+  "agentLog.rejected": {
+    "en": "rejected",
+    "ko": "거절함",
+    "ja": "拒否"
+  },
+  "agentLog.approve": {
+    "en": "Deliver",
+    "ko": "전달",
+    "ja": "配信"
+  },
+  "agentLog.reject": {
+    "en": "Reject",
+    "ko": "거절",
+    "ja": "拒否する"
   }
 }

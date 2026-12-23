@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/sshub-core",
+  "crates/sshub-ctl",
   "crates/sshub-splits",
   "crates/sshub-terminal",
   "crates/sshub",

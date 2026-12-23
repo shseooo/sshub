@@ -18,11 +18,13 @@ use sshub::theme::Theme;
 use sshub::views::settings_page::parse_hex_color;
 use sshub::window_session::{restore_windows, WindowRecord, DEFAULT_BOUNDS};
 use sshub::workspace::{self, MoveTabToNewWindow};
-use sshub::{fonts, keymap, session_registry, state, theme, ui, window_manager};
+use sshub::{agent_broker, fonts, keymap, session_registry, state, theme, ui, window_manager};
 
 actions!(sshub_app, [Quit]);
 
 fn main() {
+    agent_broker::scrub_inherited_env();
+
     let paths = match AppPaths::discover() {
         Ok(paths) => paths,
         Err(error) => {
@@ -71,6 +73,13 @@ fn main() {
             let (servers, keys) = (state.servers.clone(), state.keys.clone());
             session_registry::registry(cx)
                 .update(cx, |registry, _| registry.set_catalog(servers, keys));
+        }
+        // 창을 복원하기 전이어야 복원된 pane도 신원을 받는다.
+        if settings.agent_link {
+            // 중계기를 못 띄워도 터미널은 그대로 쓸 수 있어야 한다.
+            if let Err(error) = agent_broker::set_enabled(true, &paths, cx) {
+                eprintln!("sshub: 에이전트 연계를 시작하지 못했습니다: {error}");
+            }
         }
 
         window_manager::init(cx);

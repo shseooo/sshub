@@ -21,6 +21,7 @@ use sshub_core::favorite_paths;
 use sshub_core::settings::Settings;
 use sshub_core::CoreError;
 
+use crate::agent_broker;
 use crate::i18n::{tr, tr_with, Lang, TrKey};
 use crate::keymap;
 use crate::state::{app_state, AppState, StateEvent};
@@ -143,6 +144,7 @@ fn apply_theme(settings: &Settings, cx: &mut App) {
 enum MessageSlot {
     Config,
     Backup,
+    AgentLink,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,6 +158,7 @@ pub struct SettingsView {
     start_page: Entity<Select>,
     language: Entity<Select>,
     term_font: Entity<Select>,
+    agent_link_limit: Entity<Select>,
     accent_input: Entity<TextInput>,
     /// 즐겨찾기 경로 입력란. Enter 또는 "추가"로 목록에 넣는다.
     favorite_input: Entity<TextInput>,
@@ -243,6 +246,21 @@ impl SettingsView {
                 .with_selected_value(&current_family)
         });
 
+        let limit_options = sshub_core::settings::AGENT_LINK_LIMITS
+            .iter()
+            .map(|limit| {
+                let label = match limit {
+                    0 => tr(lang, TrKey::SettingsAgentLinkUnlimited).to_string(),
+                    n => tr_with(lang, TrKey::SettingsAgentLinkCount, &[("n", &n.to_string())]),
+                };
+                SelectOption::new(limit.to_string(), label)
+            })
+            .collect();
+        let agent_link_limit = cx.new(|cx| {
+            Select::new("agent-link-limit", limit_options, cx)
+                .with_selected_value(&settings.agent_link_limit.to_string())
+        });
+
         let accent_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .with_text(settings.appearance.accent.clone())
@@ -309,6 +327,18 @@ impl SettingsView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &agent_link_limit,
+            |this: &mut Self, select, event: &SelectEvent, cx| {
+                let SelectEvent::Changed(ix) = event;
+                let limit = select.read(cx).options().get(*ix).and_then(|o| o.value.parse().ok());
+                let Some(limit) = limit else { return };
+                this.state.update(cx, |state, cx| {
+                    state.update_settings(|s| s.agent_link_limit = limit, cx);
+                });
+                agent_broker::apply_limit(cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &accent_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if !matches!(event, InputEvent::Changed) {
@@ -336,6 +366,7 @@ impl SettingsView {
             start_page,
             language,
             term_font,
+            agent_link_limit,
             accent_input,
             favorite_input,
             passphrase,
@@ -690,6 +721,28 @@ impl SettingsView {
         .detach();
     }
 
+    /// 켜지 못하면 설정도 바꾸지 않는다 — 켜진 것처럼 보이는데 동작하지 않는
+    /// 상태가 가장 헷갈린다.
+    fn set_agent_link(&mut self, on: bool, cx: &mut Context<Self>) {
+        let state = app_state(cx);
+        let paths = state.read(cx).paths.clone();
+        self.message = match agent_broker::set_enabled(on, &paths, cx) {
+            Ok(()) => {
+                state.update(cx, |state, cx| state.update_settings(|s| s.agent_link = on, cx));
+                None
+            }
+            Err(error) => Some((
+                MessageSlot::AgentLink,
+                tr_with(
+                    current_lang(cx),
+                    TrKey::SettingsAgentLinkFailed,
+                    &[("error", &error.to_string())],
+                ),
+            )),
+        };
+        cx.notify();
+    }
+
     fn message_for(&self, slot: MessageSlot) -> Option<String> {
         self.message
             .as_ref()
@@ -825,6 +878,9 @@ impl SettingsView {
             .child(
                 div()
                     .flex_1()
+                    // 글의 최소 폭은 줄바꿈 없는 한 줄 전체다. 0으로 두지 않으면 긴
+                    // 설명이 접히지 않고 오른쪽 컨트롤을 카드 밖으로 밀어낸다.
+                    .min_w(px(0.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -836,7 +892,7 @@ impl SettingsView {
                             .child(description.into()),
                     ),
             )
-            .child(control)
+            .child(div().flex_none().child(control))
     }
 
     fn stepper(
@@ -1189,6 +1245,38 @@ impl Render for SettingsView {
                     ),
             );
 
+        // --- Agent Linking ---
+        let agent_link_card = self
+            .card(cx)
+            .debug_selector(|| "agent-link-card".into())
+            .child(self.section("Agent Linking", cx))
+            .child(
+                Checkbox::new("agent-link", settings.agent_link)
+                    .label(tr(lang, TrKey::SettingsAgentLink))
+                    .on_toggle(cx.listener(|this, on: &bool, _window, cx| {
+                        this.set_agent_link(*on, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "agent-link-desc".into())
+                    .text_size(px(11.))
+                    .text_color(t.text_muted)
+                    .child(tr(lang, TrKey::SettingsAgentLinkDesc)),
+            )
+            .child(self.labeled_row(
+                tr(lang, TrKey::SettingsAgentLinkLimit),
+                tr(lang, TrKey::SettingsAgentLinkLimitDesc),
+                div()
+                    .debug_selector(|| "agent-link-limit".into())
+                    .w(px(176.))
+                    .child(self.agent_link_limit.clone()),
+                cx,
+            ))
+            .when_some(self.message_for(MessageSlot::AgentLink), |el, message| {
+                el.child(message_box(message, &t))
+            });
+
         // --- System Info (원본과 동일하게 하드코딩 라벨) ---
         let info_line = |label: &'static str, value: String| {
             div()
@@ -1220,6 +1308,8 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .gap(px(14.))
+            .flex_1()
+            .min_w(px(0.))
             .max_w(px(720.))
             .child(config_card)
             .child(backup_card)
@@ -1227,6 +1317,7 @@ impl Render for SettingsView {
             .child(appearance_card)
             .child(shortcuts_card)
             .child(favorites_card)
+            .child(agent_link_card)
             .child(info_card);
 
         let mut root = div()
@@ -1248,7 +1339,9 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(content),
+                    // 가로 flex로 감싸 폭(max_w)을 먼저 확정한다. 블록의 자식으로 두면
+                    // 높이를 창 전체 폭으로 재서, 넓은 창에서 설명이 카드 밖으로 나간다.
+                    .child(div().flex().flex_row().child(content)),
             );
 
         if let Some(encrypted) = self.export_select {

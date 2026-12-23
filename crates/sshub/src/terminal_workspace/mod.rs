@@ -6,6 +6,7 @@
 //! 터미널 엔티티는 [`crate::session_registry`](앱 스코프)가 들고 있어 탭이
 //! 창을 옮겨도 살아남는다.
 
+mod agents;
 mod closing;
 mod drag_drop;
 mod menus;
@@ -105,6 +106,9 @@ pub struct TerminalWorkspace {
     /// 그 메뉴의 dismiss 구독. 메뉴를 새로 열 때 교체되며(= 옛 구독 폐기),
     /// `_subscriptions`에 쌓아 두면 메뉴를 열 때마다 죽은 구독이 누적된다.
     menu_sub: Option<Subscription>,
+    /// 열려 있는 에이전트 메시지 기록과 그 dismiss 구독.
+    agent_log: Option<Entity<agents::AgentLog>>,
+    agent_log_sub: Option<Subscription>,
     divider: Option<DividerGrab>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -167,6 +171,9 @@ impl TerminalWorkspace {
             StateEvent::SettingsChanged => cx.notify(),
         });
 
+        // 레지스트리는 에이전트 상태가 바뀔 때만 알린다 (배지 갱신).
+        let agents_sub = cx.observe(&registry, |_, _, cx| cx.notify());
+
         let mut workspace = TerminalWorkspace {
             registry,
             state,
@@ -185,9 +192,11 @@ impl TerminalWorkspace {
             confirm: None,
             menu: None,
             menu_sub: None,
+            agent_log: None,
+            agent_log_sub: None,
             divider: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![state_sub],
+            _subscriptions: vec![state_sub, agents_sub],
         };
 
         // 시드가 곧 이 창의 전부다. 없으면 **빈 창**으로 시작한다.
@@ -902,6 +911,7 @@ impl TerminalWorkspace {
         let divider_this = cx.entity().downgrade();
         let drop_pane_this = cx.entity().downgrade();
         let drop_tab_this = cx.entity().downgrade();
+        let agent_log_this = cx.entity().downgrade();
         let drag_over_this = cx.entity().downgrade();
         let labels: HashMap<SessionId, SharedString> = self
             .tabs
@@ -929,6 +939,9 @@ impl TerminalWorkspace {
                 menu_this
                     .update(cx, |this, cx| this.open_pane_menu(session, at, window, cx))
                     .ok();
+            }),
+            agent_log: Box::new(move |_session, window, cx| {
+                agent_log_this.update(cx, |this, cx| this.open_agent_log(window, cx)).ok();
             }),
             divider_down: Box::new(move |grab, _window, cx| {
                 divider_this
@@ -1124,6 +1137,7 @@ impl Render for TerminalWorkspace {
                         geometry: self.geometry.clone(),
                         handlers: pane_handlers,
                         theme: &theme,
+                        agents: agents::badges(&self.registry, self.lang, &theme, cx),
                         leaf_count: leaves(&tab.root).len(),
                         drag_over,
                         renaming: self.pane_rename.as_ref().map(|(id, input)| (id, input)),
@@ -1188,6 +1202,11 @@ impl Render for TerminalWorkspace {
         // 여기서는 트리에 매달아 두기만 하면 된다(순서는 z-order와 무관).
         if let Some(menu) = self.menu.clone() {
             root = root.child(menu);
+        }
+        if let Some(log) = self.agent_log.clone() {
+            root = root.child(ModalOverlay::new(log).on_backdrop_click(cx.listener(
+                |this, _, window, cx| this.close_agent_log(window, cx),
+            )));
         }
         if let Some(dialog) = self.confirm.clone() {
             root = root.child(ModalOverlay::new(dialog));

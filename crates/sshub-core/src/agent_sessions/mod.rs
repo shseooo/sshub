@@ -1,4 +1,4 @@
-//! 코딩 에이전트(Claude Code · pi …) 세션 탐색 + 재개 명령.
+//! 코딩 에이전트(Claude Code · pi · opencode …) 세션 탐색 + 재개 명령.
 //!
 //! 에이전트마다 세션을 **cwd 기준으로** 로컬 파일에 남기고, 세션 id로 재개하는
 //! CLI 플래그가 있다. 이 모듈은 "이 폴더에서 열었던 세션 목록"을 읽어 주고,
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub use agents::{claude_code::ClaudeCode, pi::Pi};
+pub use agents::{claude_code::ClaudeCode, opencode::Opencode, pi::Pi};
 
 /// 홈 디렉터리와 환경 변수 — 실제 프로세스 값 또는 테스트용 고정값.
 #[derive(Debug, Clone, Default)]
@@ -57,7 +57,7 @@ pub struct AgentSession {
 
 /// 에이전트 어댑터. 파일 형식과 CLI 플래그를 아는 유일한 곳.
 pub trait SessionAgent: Send + Sync {
-    /// 안정적인 식별자 (`"claude"`, `"pi"`). 저장·로그에 쓴다.
+    /// 안정적인 식별자 (`"claude"`, `"pi"`, `"opencode"`). 저장·로그에 쓴다.
     fn id(&self) -> &'static str;
     /// 메뉴에 보이는 이름.
     fn display_name(&self) -> &'static str;
@@ -66,6 +66,10 @@ pub trait SessionAgent: Send + Sync {
     /// 이 에이전트가 설치돼 있는가 — 설정 디렉터리 존재 여부로 본다.
     /// (PATH 조회는 Finder에서 띄운 앱의 PATH가 셸과 달라 믿을 수 없다.)
     fn is_available(&self, env: &Env) -> bool;
+    /// 지난 세션 목록을 읽을 수 있는가. 아니면 새 세션만 시작할 수 있다.
+    fn lists_sessions(&self) -> bool {
+        true
+    }
     /// `cwd`의 세션들이 들어 있는 디렉터리. 없으면 `None`.
     fn project_dir(&self, env: &Env, cwd: &Path) -> Option<PathBuf>;
     /// 세션 파일 하나 → 요약. 이 에이전트의 세션 파일이 아니거나 다른 cwd의
@@ -77,7 +81,7 @@ pub trait SessionAgent: Send + Sync {
 
 /// 지원하는 에이전트 전부. 메뉴 순서가 곧 이 순서다.
 pub fn registry() -> Vec<Box<dyn SessionAgent>> {
-    vec![Box::new(ClaudeCode), Box::new(Pi)]
+    vec![Box::new(ClaudeCode), Box::new(Pi), Box::new(Opencode)]
 }
 
 /// 셸에 그대로 넣어도 안전한 세션 id인가 — 영숫자·`-`·`_`만, 1..=64자.
@@ -138,6 +142,8 @@ pub struct AgentGroup {
     pub agent: &'static str,
     pub display_name: &'static str,
     pub new_session_command: String,
+    /// [`SessionAgent::lists_sessions`]
+    pub lists_sessions: bool,
     pub sessions: Vec<AgentSession>,
 }
 
@@ -150,6 +156,7 @@ pub fn list_all(env: &Env, cwd: &Path, per_agent: usize) -> Vec<AgentGroup> {
             agent: a.id(),
             display_name: a.display_name(),
             new_session_command: a.new_session_command(),
+            lists_sessions: a.lists_sessions(),
             sessions: list_sessions(a.as_ref(), env, cwd, per_agent),
         })
         .collect()

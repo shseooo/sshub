@@ -31,7 +31,7 @@ impl TerminalWorkspace {
         Some(SharedString::from(display_combo(combo)))
     }
 
-    fn open_menu(
+    pub(super) fn open_menu(
         &mut self,
         at: Point<Pixels>,
         items: Vec<ContextMenuItem>,
@@ -51,7 +51,7 @@ impl TerminalWorkspace {
                 this.menu = None;
                 // 항목 동작이 확인 모달을 띄웠다면 포커스를 되찾아 오면 안 된다
                 // — 방금 연 모달에서 포커스를 빼앗는 꼴이 된다.
-                if this.confirm.is_none() {
+                if this.confirm.is_none() && this.agent_log.is_none() {
                     this.focus_active_pane(window, cx);
                 }
                 cx.notify();
@@ -81,6 +81,15 @@ impl TerminalWorkspace {
         let split_right_hint = self.shortcut_hint("splitRight", cx);
         let split_down_hint = self.shortcut_hint("splitDown", cx);
         let close_hint = self.shortcut_hint("closePane", cx);
+
+        // 서버 세션(원격 셸)에는 로컬 세션 파일도 에이전트 연계도 없다 — 그
+        // 항목들은 남기고 비활성으로 둔다(위치 고정).
+        let local = self
+            .tabs
+            .iter()
+            .flat_map(|t| leaves(&t.root))
+            .find(|l| l.session_id == session)
+            .is_some_and(|l| l.server_id.is_none());
 
         let items = vec![
             {
@@ -134,17 +143,20 @@ impl TerminalWorkspace {
             {
                 let this = this.clone();
                 let session = session.clone();
-                // 서버 세션(원격 셸)에는 로컬 세션 파일이 없다 — 항목은 남기고
-                // 비활성으로 둔다(위치 고정).
-                let local = self
-                    .tabs
-                    .iter()
-                    .flat_map(|t| leaves(&t.root))
-                    .find(|l| l.session_id == session)
-                    .is_some_and(|l| l.server_id.is_none());
                 ContextMenuItem::entry(tr(lang, TrKey::TermAgentSessions), move |window, cx| {
                     this.update(cx, |this, cx| {
                         this.open_agent_sessions_menu(session.clone(), at, window, cx)
+                    })
+                    .ok();
+                })
+                .disabled(!local)
+            },
+            {
+                let this = this.clone();
+                let session = session.clone();
+                ContextMenuItem::entry(tr(lang, TrKey::TermAgentLink), move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.open_agent_link_menu(session.clone(), at, window, cx)
                     })
                     .ok();
                 })
@@ -298,8 +310,23 @@ impl TerminalWorkspace {
     ) {
         let lang = self.lang;
         let this = cx.entity().downgrade();
+        let registry = self.registry.clone();
+        // 연계가 켜져 있으면 어댑터를 실어 띄운다.
+        let launch = |agent: &str, command: String, cx: &App| match registry.read(cx).agent_broker() {
+            Some(broker) => broker.launch_command(&session, agent, command),
+            None => command,
+        };
         let mut items: Vec<ContextMenuItem> = Vec::new();
 
+        // 에이전트는 뜨는데 배지도 연결도 없으면 고장으로 보인다.
+        let server = registry.read(cx).agent_broker().map(|broker| broker.server());
+        if super::agents::opened_before_linking(server, session.as_str()) {
+            items.push(
+                ContextMenuItem::entry(tr(lang, TrKey::TermAgentLinkOldPane), |_, _| {})
+                    .disabled(true),
+            );
+            items.push(ContextMenuItem::separator());
+        }
         if groups.is_empty() {
             items.push(
                 ContextMenuItem::entry(tr(lang, TrKey::TermAgentNoneInstalled), |_, _| {})
@@ -312,7 +339,8 @@ impl TerminalWorkspace {
             }
             // 에이전트 이름은 헤더 — 고를 수 없는 항목으로 둔다.
             items.push(ContextMenuItem::entry(group.display_name, |_, _| {}).disabled(true));
-            if group.sessions.is_empty() {
+            // 목록을 못 읽는 에이전트에 "세션 없음"이라고 하면 거짓말이 된다.
+            if group.lists_sessions && group.sessions.is_empty() {
                 items.push(
                     ContextMenuItem::entry(tr(lang, TrKey::TermAgentNoSessions), |_, _| {})
                         .disabled(true),
@@ -323,6 +351,7 @@ impl TerminalWorkspace {
                 let Some(command) = agent_sessions::resume_command(s.agent, &s.id) else {
                     continue;
                 };
+                let command = launch(s.agent, command, cx);
                 let (this, session) = (this.clone(), session.clone());
                 items.push(
                     ContextMenuItem::entry(s.title, move |_window, cx| {
@@ -331,8 +360,8 @@ impl TerminalWorkspace {
                     .hint(Some(SharedString::from(agent_sessions::format_updated(s.updated_at)))),
                 );
             }
+            let command = launch(group.agent, group.new_session_command, cx);
             let (this, session) = (this.clone(), session.clone());
-            let command = group.new_session_command;
             items.push(ContextMenuItem::entry(
                 tr(lang, TrKey::TermAgentNewSession),
                 move |_window, cx| {

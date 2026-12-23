@@ -14,6 +14,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_link::LINK_BUDGET;
 use crate::fsutil;
 
 pub const SETTINGS_VERSION: u32 = 1;
@@ -37,6 +38,13 @@ pub struct Settings {
     /// 없이 `cd`로 보내므로 존재 검증은 하지 않는다 — `favorite_paths` 모듈 참조.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_paths: Vec<String>,
+    /// 로컬 pane의 코딩 에이전트끼리 메시지를 주고받게 한다. 한 에이전트가 다른
+    /// 에이전트에게 일을 시킬 수 있게 되므로 기본은 꺼짐이다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_link: bool,
+    /// 연결마다 사용자 개입 없이 전달할 메시지 수. 0이면 무제한.
+    #[serde(default = "default_agent_link_limit", skip_serializing_if = "is_default_agent_link_limit")]
+    pub agent_link_limit: u32,
     /// `{ "tabs": [...], "activeIndex": n }` — 단일 창 레이아웃(구버전 호환).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_layout: Option<serde_json::Value>,
@@ -69,6 +77,17 @@ pub struct TerminalAppearance {
 
 fn default_start_page() -> String {
     "servers".to_string()
+}
+
+/// 고를 수 있는 자동 전달 건수. 0은 무제한.
+pub const AGENT_LINK_LIMITS: [u32; 6] = [5, LINK_BUDGET, 20, 50, 100, 0];
+
+fn default_agent_link_limit() -> u32 {
+    LINK_BUDGET
+}
+
+fn is_default_agent_link_limit(limit: &u32) -> bool {
+    *limit == LINK_BUDGET
 }
 
 pub const START_PAGES: [&str; 4] = ["servers", "terminal", "keys", "settings"];
@@ -123,6 +142,8 @@ impl Default for Settings {
             appearance: Appearance::default(),
             shortcuts: default_shortcuts(),
             favorite_paths: Vec::new(),
+            agent_link: false,
+            agent_link_limit: LINK_BUDGET,
             terminal_layout: None,
             windows: Vec::new(),
         }
@@ -156,6 +177,9 @@ impl Settings {
         // 마이그레이션 대상이다 — 조용히 현재 기본값으로 접는다.
         if !START_PAGES.contains(&self.start_page.as_str()) {
             self.start_page = default_start_page();
+        }
+        if !AGENT_LINK_LIMITS.contains(&self.agent_link_limit) {
+            self.agent_link_limit = LINK_BUDGET;
         }
         if !matches!(self.language.as_deref(), Some("ko" | "en" | "ja")) {
             self.language = None;
@@ -238,6 +262,32 @@ mod tests {
         // 비어 있으면 파일에 키를 남기지 않는다(구버전 파일과 같은 모양).
         let text = serde_json::to_string(&Settings::default()).unwrap();
         assert!(!text.contains("favoritePaths"));
+    }
+
+    #[test]
+    fn agent_link_is_off_unless_the_user_turned_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, br#"{"version":1}"#).unwrap();
+        assert!(!Settings::load(&path).agent_link);
+        Settings { agent_link: true, ..Settings::default() }.save(&path);
+        assert!(Settings::load(&path).agent_link);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("agentLink"));
+    }
+
+    #[test]
+    fn agent_link_limit_defaults_to_a_finite_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        // 없거나 고를 수 없는 값이 무제한으로 읽히면 안 된다.
+        for text in [r#"{"version":1}"#, r#"{"version":1,"agentLinkLimit":7}"#] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(Settings::load(&path).agent_link_limit, LINK_BUDGET);
+        }
+        for limit in AGENT_LINK_LIMITS {
+            Settings { agent_link_limit: limit, ..Settings::default() }.save(&path);
+            assert_eq!(Settings::load(&path).agent_link_limit, limit);
+        }
     }
 
     #[test]

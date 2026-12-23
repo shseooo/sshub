@@ -67,11 +67,13 @@ info "테스트 (cargo test --workspace)…"
 cargo test --workspace --quiet
 
 info "릴리스 빌드 (cargo build --release) — 처음이면 몇 분 걸립니다…"
-cargo build --release --bin "$APP_NAME"
+cargo build --release --bin "$APP_NAME" --bin sshub-ctl
 
 BIN="target/release/${APP_NAME}"
 [ -x "$BIN" ] || die "빌드 산출물을 찾지 못했습니다: $BIN"
-ok "빌드 완료: $BIN"
+CTL_BIN="target/release/sshub-ctl"
+[ -x "$CTL_BIN" ] || die "빌드 산출물을 찾지 못했습니다: $CTL_BIN"
+ok "빌드 완료: $BIN, $CTL_BIN"
 
 echo
 # ---------------------------------------------------------------------------
@@ -82,6 +84,8 @@ info ".app 번들 생성…"
 rm -rf "$APP_SRC"
 mkdir -p "$APP_SRC/Contents/MacOS" "$APP_SRC/Contents/Resources"
 cp "$BIN" "$APP_SRC/Contents/MacOS/${APP_NAME}"
+# 에이전트 연계 CLI — 앱이 실행 파일 옆에서 찾는다.
+cp "$CTL_BIN" "$APP_SRC/Contents/MacOS/sshub-ctl"
 
 VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
 cat > "$APP_SRC/Contents/Info.plist" <<PLIST

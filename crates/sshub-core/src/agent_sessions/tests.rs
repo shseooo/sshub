@@ -279,6 +279,16 @@ fn pi_session_dir_can_be_overridden() {
 // ---- 합성 --------------------------------------------------------------
 
 #[test]
+fn opencode_only_starts_new_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
+    let groups = list_all(&env_in(home.path()), Path::new(CWD), 5);
+    assert_eq!(groups.len(), 1);
+    assert_eq!((groups[0].agent, groups[0].new_session_command.as_str()), ("opencode", "opencode"));
+    assert!(!groups[0].lists_sessions && groups[0].sessions.is_empty());
+}
+
+#[test]
 fn list_all_groups_only_installed_agents_in_registry_order() {
     let home = tempfile::tempdir().unwrap();
     // pi만 설치된 홈.

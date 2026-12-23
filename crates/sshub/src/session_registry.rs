@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use futures::channel::mpsc;
+use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use sshub_core::model::{Server, SshKeyView};
 use sshub_core::{AppPaths, ScrollbackStore, TerminalCwdStore};
@@ -24,6 +26,7 @@ use sshub_terminal::{
     Event as TerminalEvent, SpawnSpec, Terminal, TerminalBounds, TerminalBuilder,
 };
 
+use crate::agent_broker::AgentBroker;
 use crate::session::{plan_local, plan_ssh, SessionEnv, SpawnPlan};
 
 /// Wakeup 이후 이만큼 조용하면 스크롤백을 저장한다 (§7).
@@ -48,6 +51,10 @@ pub struct SessionRegistry {
     keys: Vec<SshKeyView>,
     home: PathBuf,
     shell: String,
+    /// 에이전트 연계가 꺼져 있으면 `None`.
+    broker: Option<AgentBroker>,
+    /// 중계기의 변화를 화면에 옮기는 작업.
+    agent_changes: Option<Task<()>>,
 }
 
 struct RegistryHandle(Entity<SessionRegistry>);
@@ -85,7 +92,51 @@ impl SessionRegistry {
             keys: Vec::new(),
             home: home_dir(),
             shell: login_shell(),
+            broker: None,
+            agent_changes: None,
         }
+    }
+
+    /// 에이전트 중계기를 켠다. 신원은 셸을 띄울 때 환경 변수로 주므로 이미 떠
+    /// 있는 pane에는 적용되지 않는다.
+    ///
+    /// 중계기 상태가 바뀌면 이 엔티티가 `notify`한다 — 배지와 기록 패널은 이것을
+    /// 관찰한다.
+    pub fn start_agents(
+        &mut self,
+        paths: &AppPaths,
+        ctl: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<()> {
+        if self.broker.is_some() {
+            return Ok(());
+        }
+        // 신호는 소켓 스레드에서도 온다. 값이 없으므로 밀린 것은 하나로 합친다.
+        let (tx, mut rx) = mpsc::channel::<()>(1);
+        let tx = parking_lot::Mutex::new(tx);
+        let changed = Box::new(move || {
+            let _ = tx.lock().try_send(());
+        });
+        self.broker = Some(AgentBroker::start(paths, ctl, changed)?);
+        self.agent_changes = Some(cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        }));
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn stop_agents(&mut self, cx: &mut Context<Self>) {
+        self.broker = None;
+        self.agent_changes = None;
+        cx.notify();
+    }
+
+    pub fn agent_broker(&self) -> Option<&AgentBroker> {
+        self.broker.as_ref()
     }
 
     /// 서버/키 목록 스냅샷 — SSH 계획을 세울 때 쓴다. `AppState`가 바뀔 때마다
@@ -119,9 +170,10 @@ impl SessionRegistry {
     ) -> Result<Entity<Terminal>> {
         if let Some(old) = self.sessions.remove(session_id) {
             old.terminal.update(cx, |terminal, _| terminal.kill());
+            self.close_agent_pane(session_id);
         }
 
-        let (plan, local) = self.plan_for(session_id, server_id, cwd_from, cx)?;
+        let (mut plan, local) = self.plan_for(session_id, server_id, cwd_from, cx)?;
         // 복원은 spawn 전에 결정한다 — 빌더가 PTY를 열기 전에 주입해야
         // 셸 프롬프트보다 위에 옛 화면이 놓인다.
         let restored = self
@@ -129,6 +181,8 @@ impl SessionRegistry {
             .as_ref()
             .and_then(|store| store.load(session_id.as_str()))
             .filter(|text| !text.is_empty());
+
+        plan.env.extend(self.agent_env(session_id, local));
 
         let spec = SpawnSpec {
             program: plan.program,
@@ -140,7 +194,13 @@ impl SessionRegistry {
             initial_bounds: TerminalBounds::default(),
         };
 
-        let builder = TerminalBuilder::new(spec)?;
+        let builder = match TerminalBuilder::new(spec) {
+            Ok(builder) => builder,
+            Err(error) => {
+                self.close_agent_pane(session_id);
+                return Err(error);
+            }
+        };
         let terminal = cx.new(|cx| builder.subscribe(cx));
 
         let id = session_id.clone();
@@ -168,16 +228,34 @@ impl SessionRegistry {
         if let Some(session) = self.sessions.remove(session_id) {
             session.terminal.update(cx, |terminal, _| terminal.kill());
         }
+        self.close_agent_pane(session_id);
         if let Some(store) = &self.scrollback {
             store.delete(session_id.as_str());
         }
         self.cwds.delete(session_id.as_str());
     }
 
+    /// pane에 줄 에이전트 신원. 원격 셸에는 주지 않는다 — 소켓은 이 Mac에만
+    /// 있고, 토큰이 남의 서버로 나갈 이유가 없다.
+    fn agent_env(&self, session_id: &SessionId, local: bool) -> Vec<(String, String)> {
+        match &self.broker {
+            Some(broker) if local => broker.open_pane(session_id),
+            _ => Vec::new(),
+        }
+    }
+
+    fn close_agent_pane(&self, session_id: &SessionId) {
+        if let Some(broker) = &self.broker {
+            broker.close_pane(session_id);
+        }
+    }
+
     /// 앱 종료 경로: cwd 스냅샷 → 스크롤백 flush → kill (§6의 순서).
     pub fn shutdown_all(&mut self, cx: &mut App) {
         self.snapshot_cwds(cx);
         self.flush_scrollback(cx);
+        // 소켓을 먼저 닫는다 — 셸이 하나씩 죽는 동안 남은 에이전트를 깨우지 않게.
+        self.broker = None;
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in ids {
             if let Some(session) = self.sessions.remove(&id) {
@@ -483,5 +561,94 @@ mod tests {
         let (cwd, local) = plan.unwrap();
         assert_eq!(cwd, work);
         assert!(local);
+    }
+
+    /// 셸 대신 환경을 파일에 적고 기다리는 스크립트로 pane을 띄운다.
+    fn env_dumping_shell(dir: &std::path::Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake shell.sh");
+        let out = dir.join("env.txt");
+        let text = format!("#!/bin/sh\nenv > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nsleep 30\n", out.display());
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_str().unwrap().to_string()
+    }
+
+    fn read_env(dir: &std::path::Path) -> HashMap<String, String> {
+        let out = dir.join("env.txt");
+        for _ in 0..400 {
+            if let Ok(text) = std::fs::read_to_string(&out) {
+                std::fs::remove_file(&out).unwrap();
+                return text
+                    .lines()
+                    .filter_map(|l| l.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("셸이 뜨지 않았다");
+    }
+
+    #[gpui::test]
+    fn local_panes_get_an_agent_identity_that_ends_with_the_pane(cx: &mut TestAppContext) {
+        use sshub_core::agent_link::{ENV_CTL, ENV_SOCK, ENV_TOKEN};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let ctl = dir.path().join("sshub-ctl");
+        std::fs::write(&ctl, "").unwrap();
+        let registry = cx.update(|cx| cx.new(|_| SessionRegistry::new(&paths)));
+        let id = SessionId::new("s1");
+        registry.update(cx, |reg, cx| {
+            reg.shell = env_dumping_shell(dir.path());
+            reg.start_agents(&paths, ctl.clone(), cx).unwrap();
+        });
+
+        registry.update(cx, |reg, _| {
+            assert!(reg.agent_env(&SessionId::new("ssh"), false).is_empty(), "SSH pane은 제외");
+        });
+
+        let mut tokens = Vec::new();
+        for _ in 0..2 {
+            registry.update(cx, |reg, cx| reg.start(&id, None, None, cx)).expect("세션");
+            let env = read_env(dir.path());
+            assert_eq!(env[ENV_CTL], ctl.to_str().unwrap());
+            assert!(std::path::Path::new(&env[ENV_SOCK]).exists());
+            tokens.push(env[ENV_TOKEN].clone());
+        }
+        assert_ne!(tokens[0], tokens[1], "재시작하면 신원도 새로 준다");
+
+        let socket = registry.update(cx, |reg, _| {
+            reg.agent_broker().unwrap().server().socket_path().to_path_buf()
+        });
+        // 이 토큰이 아직 통하는지 소켓으로 묻는다.
+        let accepted = |token: &str| {
+            use std::io::{BufRead, Write};
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+            writeln!(stream, r#"{{"v":1,"op":"peers","token":"{token}"}}"#).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).unwrap();
+            line.contains(r#""op":"peers""#)
+        };
+        assert!(!accepted(&tokens[0]) && accepted(&tokens[1]));
+        registry.update(cx, |reg, cx| reg.close(&id, cx));
+        assert!(!accepted(&tokens[1]), "닫힌 pane의 토큰은 쓸 수 없다");
+
+        registry.update(cx, |reg, cx| reg.shutdown_all(cx));
+        assert!(!socket.exists());
+    }
+
+    #[gpui::test]
+    fn panes_have_no_agent_identity_when_the_feature_is_off(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let registry = cx.update(|cx| cx.new(|_| SessionRegistry::new(&paths)));
+        let id = SessionId::new("s1");
+        registry.update(cx, |reg, _| reg.shell = env_dumping_shell(dir.path()));
+        registry.update(cx, |reg, cx| reg.start(&id, None, None, cx)).expect("세션");
+        let inherited = |k: &String| std::env::var_os(k).is_some();
+        let env = read_env(dir.path());
+        assert!(!env.keys().any(|k| k.starts_with("SSHUB_") && !inherited(k)), "{env:?}");
     }
 }
