@@ -93,10 +93,12 @@ fn a_saved_split_opens_as_a_new_tab_without_touching_running_panes(cx: &mut Test
 }
 
 #[gpui::test]
-fn panes_start_in_their_saved_folders(cx: &mut TestAppContext) {
+fn local_panes_start_in_the_folder_of_the_current_pane(cx: &mut TestAppContext) {
     let (fixture, mut vcx) = setup(cx);
     let folder = fixture.dir.path().canonicalize().unwrap().join("my work");
     std::fs::create_dir(&folder).unwrap();
+    let here = fixture.dir.path().canonicalize().unwrap().join("here");
+    std::fs::create_dir(&here).unwrap();
     let leaf = |label: &str| serde_json::json!({"type":"leaf","sessionId":"","serverId":null,"label":label});
     let layout = serde_json::json!({
         "name": "둘",
@@ -107,15 +109,51 @@ fn panes_start_in_their_saved_folders(cx: &mut TestAppContext) {
         state.update_settings(|s| s.saved_layouts = vec![serde_json::json!({"새": "형식"}), layout], cx)
     });
 
+    // 마지막 탭의 pane들이 있는 폴더.
+    let last_cwds = |vcx: &mut VisualTestContext| {
+        let opened = fixture.tabs(vcx).pop().unwrap();
+        // 셸이 떠서 폴더를 읽을 수 있을 때까지 기다린다.
+        std::thread::sleep(Duration::from_millis(300));
+        opened
+            .iter()
+            .map(|id| fixture.registry.update(vcx, |reg, cx| reg.local_cwd(id, cx)))
+            .collect::<Vec<_>>()
+    };
+    let open = |from: Option<&str>, vcx: &mut VisualTestContext| {
+        fixture.window.update(vcx, |ws, window, cx| ws.open_split("둘", from, window, cx)).unwrap();
+        vcx.run_until_parked();
+    };
+    // 지금 pane이 `here`에 있으면 저장된 폴더와 상관없이 모두 거기서 연다.
+    open(here.to_str(), &mut vcx);
+    last_cwds(&mut vcx);
     click("tab-bar-layouts", &mut vcx);
     click("layout-open-둘", &mut vcx);
-    let opened = fixture.tabs(&mut vcx).pop().unwrap();
-    // 셸이 떠서 폴더를 읽을 수 있을 때까지 기다린다.
-    std::thread::sleep(Duration::from_millis(300));
-    let cwds = opened
-        .iter()
-        .map(|id| fixture.registry.update(&mut vcx, |reg, cx| reg.local_cwd(id, cx)))
-        .collect::<Vec<_>>();
+    assert_eq!(fixture.tabs(&mut vcx).len(), 3);
+    let cwds = last_cwds(&mut vcx);
+    assert!(cwds.iter().all(|cwd| cwd.as_deref() == here.to_str()), "{cwds:?}");
+
+    // 다른 폴더를 적어서 열 수 있다. 없는 폴더면 열지 않고 알린다.
+    let type_folder = |text: &str, vcx: &mut VisualTestContext| {
+        click("tab-bar-layouts", vcx);
+        click("layout-folder", vcx);
+        vcx.simulate_keystrokes("cmd-a backspace");
+        vcx.simulate_input(text);
+        click("layout-open-둘", vcx);
+    };
+    type_folder("/없는/폴더", &mut vcx);
+    assert!(vcx.debug_bounds("layout-folder-missing").is_some());
+    assert_eq!(fixture.tabs(&mut vcx).len(), 3);
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(!fixture.open(&mut vcx), "폴더 칸에서도 Esc로 닫힌다");
+    type_folder(folder.to_str().unwrap(), &mut vcx);
+    let cwds = last_cwds(&mut vcx);
+    assert!(cwds.iter().all(|cwd| cwd.as_deref() == folder.to_str()), "{cwds:?}");
+
+    // 비우면 저장할 때의 폴더에서 연다.
+    type_folder("", &mut vcx);
+    assert_eq!(fixture.tabs(&mut vcx).len(), 5);
+    let cwds = last_cwds(&mut vcx);
     assert_eq!(cwds[0].as_deref(), folder.to_str());
     assert_eq!(cwds[1], std::env::var("HOME").ok(), "사라진 폴더는 홈에서 연다");
 

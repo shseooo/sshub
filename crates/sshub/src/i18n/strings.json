@@ -44,6 +44,11 @@
     "ko": "취소",
     "ja": "キャンセル"
   },
+  "common.select": {
+    "en": "Select",
+    "ko": "선택",
+    "ja": "選択"
+  },
   "common.save": {
     "en": "Save",
     "ko": "저장",
@@ -1358,6 +1363,21 @@
     "en": "Saved layouts (click to open in a new tab)",
     "ko": "저장한 레이아웃 (누르면 새 탭으로 열기)",
     "ja": "保存したレイアウト (クリックで新規タブに開く)"
+  },
+  "term.layoutFolder": {
+    "en": "Folder for local panes",
+    "ko": "로컬 pane을 열 폴더",
+    "ja": "ローカルペインを開くフォルダ"
+  },
+  "term.layoutFolderEmpty": {
+    "en": "Empty: folders from when it was saved",
+    "ko": "비우면 저장할 때의 폴더",
+    "ja": "空なら保存時のフォルダ"
+  },
+  "term.layoutFolderMissing": {
+    "en": "Folder not found. Use a full path or ~/…",
+    "ko": "없는 폴더입니다. 전체 경로나 ~/…로 적어 주세요.",
+    "ja": "フォルダが見つかりません。絶対パスか ~/… で入力してください。"
   },
   "term.layoutsEmpty": {
     "en": "No saved layouts",

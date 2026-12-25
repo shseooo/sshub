@@ -182,6 +182,54 @@ fn the_popup_stays_on_screen_with_many_agents(cx: &mut TestAppContext) {
     for button in [first, vcx.debug_bounds("agent-unlink-pi-4").unwrap()] {
         assert!(button.right() < popup.right() && button.left() > popup.left(), "{button:?}");
     }
+
+    // 맨 아래 상대를 고르면 그 밑에 펼쳐지는 버튼까지 보여야 한다.
+    let at = popup.center();
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let last = vcx.debug_bounds("agent-connect-pi-15").unwrap();
+    assert!(last.bottom() < popup.bottom(), "끝까지 내렸다: {last:?} {popup:?}");
+    click("agent-connect-pi-15", &mut vcx);
+    let popup = vcx.debug_bounds("agent-links-popup").unwrap();
+    let confirm = vcx.debug_bounds("agent-link-confirm").unwrap();
+    assert!(confirm.bottom() <= popup.bottom() - px(12.), "{confirm:?} {popup:?}");
+    click("agent-link-confirm", &mut vcx);
+    let linked = fixture.registry.update(&mut vcx, |reg, _| {
+        reg.agent_broker().unwrap().server().views()[0].links.len()
+    });
+    assert_eq!(linked, 6);
+}
+
+/// 상대가 몇이든 — 펼치면서 비로소 넘치는 경우까지 — 확인 버튼이 바로 보여야 한다.
+#[gpui::test]
+fn choosing_the_last_agent_shows_its_buttons(cx: &mut TestAppContext) {
+    let (fixture, mut vcx) = setup(cx);
+    vcx.simulate_resize(size(px(760.), px(480.)));
+    let mut agents = vec![fixture.attach(0, "claude", &mut vcx)];
+    for n in 1..=10 {
+        agents.push(fixture.attach_session(SessionId::new(format!("other-{n}")), "pi", &mut vcx));
+        click(fixture.header(0, "agent-links"), &mut vcx);
+        let popup = vcx.debug_bounds("agent-links-popup").unwrap();
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: popup.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        click(format!("agent-connect-pi-{n}").leak(), &mut vcx);
+        let popup = vcx.debug_bounds("agent-links-popup").unwrap();
+        let confirm = vcx.debug_bounds("agent-link-confirm").unwrap();
+        assert!(
+            confirm.top() > popup.top() && confirm.bottom() <= popup.bottom() - px(12.),
+            "{n}: {confirm:?} {popup:?}"
+        );
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+    }
 }
 
 #[gpui::test]

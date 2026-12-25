@@ -5,10 +5,11 @@
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, relative, AnyElement, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable as _, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString,
+    EventEmitter, FocusHandle, Focusable as _, KeyDownEvent, MouseDownEvent, PathPromptOptions, Pixels, Point, SharedString,
     Subscription, WeakEntity, Window,
 };
 use serde::Deserialize as _;
+use sshub_core::favorite_paths::{local_folder, normalize_path, shorten_home};
 use sshub_splits::{
     clean_name, leaves, tab_title, unique_name, PaneNode, SavedSplit, SessionId, SplitDirection,
     SplitId, TabId, TerminalTab,
@@ -17,6 +18,7 @@ use sshub_splits::{
 use super::{new_id, TerminalWorkspace};
 use crate::assets::SvgIcon;
 use crate::i18n::{tr, tr_with, Lang, TrKey};
+use crate::session_registry::home_dir;
 use crate::split_view::element_id;
 use crate::state::AppState;
 use crate::theme::{theme, Theme};
@@ -55,8 +57,12 @@ impl TerminalWorkspace {
             Some(name) => name.clone(),
             None => unique_name(tab_title(&self.tabs[index]), taken),
         };
+        let folder = self.focused_pane.clone().and_then(|session| {
+            self.registry.update(cx, |reg, cx| reg.local_cwd(&session, cx))
+        });
         let (workspace, state, lang) = (cx.entity().downgrade(), self.state.clone(), self.lang);
-        let popup = cx.new(|cx| Layouts::new(workspace, state, lang, tab, name, at, window, cx));
+        let popup =
+            cx.new(|cx| Layouts::new(workspace, state, lang, tab, name, folder, at, window, cx));
         self.layouts_sub = Some(cx.subscribe_in(
             &popup,
             window,
@@ -99,11 +105,27 @@ impl TerminalWorkspace {
 
     /// 저장한 레이아웃을 **새 탭**으로 연다. 지금 탭을 갈아 끼우면 그 안에서 돌던
     /// 셸과 에이전트가 죽는다.
-    pub fn open_split(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// 로컬 pane은 모두 `folder`에서 시작한다 — 같은 배치를 여러 프로젝트에서 쓴다.
+    /// 지금 pane이 원격이라 기준 폴더가 없으면 저장할 때의 폴더에서 연다.
+    pub fn open_split(
+        &mut self,
+        name: &str,
+        folder: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let saved = saved_splits(self.state.read(cx)).into_iter().find(|s| s.name == name);
         let Some(saved) = saved else { return };
-        let (root, cwds) = saved
+        let (root, mut cwds) = saved
             .instantiate(&mut || SessionId::new(new_id()), &mut || SplitId::new(new_id()));
+        if let Some(folder) = folder {
+            cwds = leaves(&root)
+                .iter()
+                .filter(|leaf| leaf.server_id.is_none())
+                .map(|leaf| (leaf.session_id.clone(), folder.to_string()))
+                .collect();
+        }
         self.registry.update(cx, |reg, _| {
             for (session, cwd) in &cwds {
                 reg.set_start_cwd(session, cwd);
@@ -131,12 +153,16 @@ pub struct Layouts {
     state: Entity<AppState>,
     lang: Lang,
     tab: TabId,
+    /// 로컬 pane들을 열 폴더. 처음에는 쓰던 pane의 폴더, 비우면 저장할 때의 폴더.
+    folder: Entity<TextInput>,
+    /// 적은 폴더가 없어서 열지 못했다.
+    folder_missing: bool,
     position: Point<Pixels>,
     input: Entity<TextInput>,
     /// 지우려고 눌러서 확인을 기다리는 레이아웃의 이름.
     deleting: Option<String>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<DismissEvent> for Layouts {}
@@ -149,6 +175,7 @@ impl Layouts {
         lang: Lang,
         tab: TabId,
         name: String,
+        folder: Option<String>,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -159,7 +186,18 @@ impl Layouts {
                 .with_text(name)
                 .with_all_selected()
         });
+        let folder = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .with_placeholder(tr(lang, TrKey::TermLayoutFolderEmpty))
+                .with_text(folder.map(|f| shorten_home(&f, &home_dir())).unwrap_or_default())
+        });
         let subscriptions = [
+            cx.subscribe(&folder, |this: &mut Self, _, event, cx| {
+                if matches!(event, InputEvent::Changed) {
+                    this.folder_missing = false;
+                    cx.notify();
+                }
+            }),
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
                 InputEvent::Submitted => this.save(cx),
@@ -172,6 +210,8 @@ impl Layouts {
             state,
             lang,
             tab,
+            folder,
+            folder_missing: false,
             position,
             input,
             deleting: None,
@@ -188,6 +228,47 @@ impl Layouts {
         self.workspace.update(cx, |ws, cx| ws.save_split(&tab, &name, cx)).ok();
     }
 
+    fn open(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.folder.read(cx).text().clone();
+        let folder = if typed.trim().is_empty() {
+            None
+        } else {
+            // 그대로 열면 셸이 홈에서 떠서 잘못 적은 줄 모른다.
+            let Some(folder) = local_folder(&typed, &home_dir()).filter(|path| path.is_dir()) else {
+                self.folder_missing = true;
+                cx.notify();
+                return;
+            };
+            Some(folder.to_string_lossy().into_owned())
+        };
+        self.workspace
+            .update(cx, |ws, cx| ws.open_split(name, folder.as_deref(), window, cx))
+            .ok();
+    }
+
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr(self.lang, TrKey::CommonSelect).into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.first().and_then(|path| normalize_path(&path.to_string_lossy()))
+            else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.folder_missing = false;
+                this.folder.update(cx, |input, cx| input.set_text(shorten_home(&path, &home_dir()), cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn delete(&mut self, name: &str, cx: &mut Context<Self>) {
         self.deleting = None;
         self.state.update(cx, |state, cx| {
@@ -195,7 +276,7 @@ impl Layouts {
         });
     }
 
-    fn card(&self, saved: &SavedSplit, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn card(&self, saved: &SavedSplit, show_folders: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang;
         let name = saved.name.clone();
         let deleting = self.deleting.as_ref() == Some(&name);
@@ -215,7 +296,7 @@ impl Layouts {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.workspace.update(cx, |ws, cx| ws.open_split(&open, window, cx)).ok();
+                this.open(&open, window, cx);
             }))
             .child(
                 div().flex_none().w(px(40.)).h(px(26.)).flex().child(preview(&saved.root, t)),
@@ -230,7 +311,7 @@ impl Layouts {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(t.text_muted)
-                            .child(summary(lang, saved)),
+                            .child(summary(lang, saved, show_folders)),
                     ),
             )
             .child(
@@ -318,8 +399,12 @@ fn preview(node: &PaneNode, t: &Theme) -> AnyElement {
     }
 }
 
-/// "pane 3개 · connectunnel, web1 - me@host"
-fn summary(lang: Lang, saved: &SavedSplit) -> SharedString {
+fn folder_name(path: &str) -> Option<&str> {
+    path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty())
+}
+
+/// "pane 3개 · connectunnel, web1 - me@host". 저장된 폴더에서 열 때만 폴더를 보인다.
+fn summary(lang: Lang, saved: &SavedSplit, show_folders: bool) -> SharedString {
     let panes = leaves(&saved.root);
     let mut places: Vec<&str> = Vec::new();
     for (i, leaf) in panes.iter().enumerate() {
@@ -327,8 +412,8 @@ fn summary(lang: Lang, saved: &SavedSplit) -> SharedString {
             .cwds
             .get(i)
             .and_then(|cwd| cwd.as_deref())
-            .and_then(|cwd| cwd.trim_end_matches('/').rsplit('/').next())
-            .filter(|name| !name.is_empty());
+            .and_then(folder_name)
+            .filter(|_| show_folders);
         let place = folder.unwrap_or(&leaf.label);
         if !places.contains(&place) {
             places.push(place);
@@ -348,8 +433,9 @@ impl Render for Layouts {
         let action = if exists { TrKey::TermLayoutOverwrite } else { TrKey::CommonSave };
 
         let heading = |text: String| div().text_size(px(11.)).text_color(t.text_muted).child(text);
+        let show_folders = self.folder.read(cx).text().trim().is_empty();
         let mut cards: Vec<AnyElement> =
-            saved.iter().map(|split| self.card(split, &t, cx)).collect();
+            saved.iter().map(|split| self.card(split, show_folders, &t, cx)).collect();
         if cards.is_empty() {
             cards.push(
                 div()
@@ -404,13 +490,40 @@ impl Render for Layouts {
                     ),
             )
             .child(heading(format!("{} {}", tr(lang, TrKey::TermLayoutsSaved), saved.len())).pt(px(4.)))
+            .when(!saved.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(heading(tr(lang, TrKey::TermLayoutFolder).into()).flex_1().min_w(px(0.)))
+                        .child(
+                            div().flex_none().debug_selector(|| "layout-browse".into()).child(
+                                Button::new("layout-browse", tr(lang, TrKey::SettingsFavoritePathBrowse))
+                                    .on_click(cx.listener(|this, _, _window, cx| this.browse(cx))),
+                            ),
+                        ),
+                )
+                // 경로는 길어서 한 줄을 통째로 쓴다.
+                .child(div().debug_selector(|| "layout-folder".into()).child(self.folder.clone()))
+                .when(self.folder_missing, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "layout-folder-missing".into())
+                            .text_size(px(11.))
+                            .text_color(t.danger)
+                            .child(tr(lang, TrKey::TermLayoutFolderMissing)),
+                    )
+                })
+            })
             .child(
                 div()
                     .id("layouts-body")
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .max_h(px(300.))
+                    .max_h(px(200.))
                     .overflow_y_scroll()
                     .children(cards.into_iter().map(|card| div().flex_none().child(card))),
             );

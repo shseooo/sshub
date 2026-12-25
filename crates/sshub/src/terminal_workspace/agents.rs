@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
+    Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, ScrollHandle, Subscription, Window,
 };
 use sshub_core::agent_link::{
     format_clock, AgentLinkServer, LinkView, PaneView, PeerStatus, Record, RecordState, Task,
@@ -181,6 +181,8 @@ impl TerminalWorkspace {
             lang,
             position: at,
             connecting: None,
+            reveal: None,
+            scroll: ScrollHandle::new(),
             open_log: Box::new(move |window, cx| {
                 this.update(cx, |this, cx| this.open_agent_log(window, cx)).ok();
             }),
@@ -253,6 +255,9 @@ pub struct AgentLinks {
     position: Point<Pixels>,
     /// 연결하려고 눌러서 권한 안내를 보고 있는 상대의 세션.
     connecting: Option<String>,
+    /// 방금 펼친 상대. 다음에 그릴 때 그 상자가 다 보이게 스크롤한다.
+    reveal: Option<String>,
+    scroll: ScrollHandle,
     open_log: Box<dyn Fn(&mut Window, &mut App)>,
     focus_handle: FocusHandle,
     _changes: Subscription,
@@ -372,6 +377,7 @@ impl AgentLinks {
         .on_click(cx.listener(move |this, _, _window, cx| {
             let open = this.connecting.as_ref() == Some(&session);
             this.connecting = (!open).then(|| session.clone());
+            this.reveal = this.connecting.clone();
             cx.notify();
         }))
         .into_any_element();
@@ -434,6 +440,7 @@ impl Render for AgentLinks {
         };
         let mut title = link_title(lang).to_string();
         let mut body: Vec<gpui::AnyElement> = Vec::new();
+        let reveal = self.reveal.take();
         match menu {
             LinkMenu::Off => body.push(muted(tr(lang, TrKey::TermAgentLinkOff).into()).into_any_element()),
             LinkMenu::OldPane => {
@@ -456,6 +463,10 @@ impl Render for AgentLinks {
                     body.push(muted(tr(lang, TrKey::TermAgentLinkNoPeers).into()).into_any_element());
                 }
                 for peer in others {
+                    // 목록 끝의 상자를 펼치면 버튼이 보이는 곳 밖에 생긴다.
+                    if reveal.as_ref() == Some(&peer.session) {
+                        self.scroll.scroll_to_item(body.len());
+                    }
                     body.push(self.other_card(&me.name, peer, &t, cx).into_any_element());
                 }
             }
@@ -513,6 +524,7 @@ impl Render for AgentLinks {
                     .gap(px(6.))
                     .max_h(px(400.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     // 상자가 많으면 줄어들어 겹치지 않고 스크롤돼야 한다.
                     .children(body.into_iter().map(|row| div().flex_none().child(row))),
             );

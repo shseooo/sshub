@@ -7,6 +7,8 @@
 //! 셸에 넣는 문자열은 이 모듈이 전부 인용한다. 설정 파일은 사용자 소유지만
 //! 다른 프로그램이 고쳐 놓을 수도 있으니 신뢰하지 않는다.
 
+use std::path::{Path, PathBuf};
+
 /// 설정에 저장하기 전 정규화. 앞뒤 공백을 지우고, 빈 문자열·개행/제어 문자가
 /// 든 값은 거부한다 — 제어 문자는 어떻게 인용해도 터미널 한 줄에 못 넣는다.
 pub fn normalize_path(raw: &str) -> Option<String> {
@@ -15,6 +17,26 @@ pub fn normalize_path(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// 사용자가 적은 로컬 폴더의 절대 경로. 셸을 거치지 않으므로 `~`를 여기서 푼다.
+/// 상대 경로는 기준이 분명하지 않아 받지 않는다. 있는 폴더인지는 보지 않는다.
+pub fn local_folder(raw: &str, home: &Path) -> Option<PathBuf> {
+    let path = normalize_path(raw)?;
+    match path.strip_prefix('~') {
+        Some("") => Some(home.to_path_buf()),
+        Some(rest) => rest.strip_prefix('/').map(|rest| home.join(rest.trim_start_matches('/'))),
+        None => Some(PathBuf::from(path)).filter(|path| path.is_absolute()),
+    }
+}
+
+/// 홈 아래의 경로를 `~/…`로 줄인다. [`local_folder`]로 되돌릴 수 있다.
+pub fn shorten_home(path: &str, home: &Path) -> String {
+    match Path::new(path).strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.to_string(),
+    }
 }
 
 /// `cd` 명령줄(Enter 제외). `~`/`~/…`만 셸이 확장하도록 인용 밖에 두고, 나머지는
@@ -60,6 +82,23 @@ pub fn add_favorite(list: &mut Vec<String>, raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_folders_become_absolute_paths() {
+        let home = Path::new("/Users/me");
+        let folder = |raw: &str| local_folder(raw, home).map(|p| p.display().to_string());
+        assert_eq!(folder(" ~/a b ").as_deref(), Some("/Users/me/a b"));
+        assert_eq!(folder("~").as_deref(), Some("/Users/me"));
+        assert_eq!(folder("~//etc").as_deref(), Some("/Users/me/etc"));
+        assert_eq!(folder("/tmp").as_deref(), Some("/tmp"));
+        for bad in ["", "work", "./x", "~bob/x", "/a\nb"] {
+            assert_eq!(folder(bad), None, "{bad:?}");
+        }
+        for path in ["/Users/me", "/Users/me/x/y", "/Users/me2/x", "/"] {
+            assert_eq!(folder(&shorten_home(path, home)).as_deref(), Some(path));
+        }
+        assert_eq!(shorten_home("/Users/me/x", home), "~/x");
+    }
 
     #[test]
     fn plain_absolute_path_is_single_quoted() {
